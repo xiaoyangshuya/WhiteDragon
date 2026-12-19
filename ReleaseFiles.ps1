@@ -1,0 +1,4 @@
+﻿$files=@('Install.ps1','Install.cmd','ReleaseFiles.ps1','LICENSE','SOURCES.md','README.md','CHANGELOG.md','THIRD_PARTY_NOTICES.md','docs\GUIDE.md','docs\night.png','docs\day.png','Pack.ps1','04-Repack.cmd','.gitignore','00-Start-All.cmd','01-Start.cmd','02-Restore.cmd','03-Wallpapers.cmd',
+'assets\day.png','assets\night.png','assets\side-day.png','assets\side-night.png','侧边栏\放置侧栏图片.txt','我的壁纸\放置本地壁纸.txt')
+foreach($n in 'DragonStudio.cs','DragonStudio.exe','physical.manifest','Start.cmd','Restore.cmd','theme.js'){$files+="desktop-test\$n"}
+foreach($n in 'Launch.cmd','server.cjs','usage.cjs','library.cjs','fragments.cjs','app.js','style.css','index.html'){$files+="WallpaperStudio\$n"}

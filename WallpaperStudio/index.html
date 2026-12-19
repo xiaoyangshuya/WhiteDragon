@@ -1,0 +1,9 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>壁纸管理器 · ChatGPT & Codex</title><link rel="stylesheet" href="/style.css">
+<header><b><i>✦</i> 壁纸管理器</b><span id="link">正在连接</span><button id="folder">打开本地目录</button><button id="scan">↻　重新扫描</button></header>
+<main><section><div class="bar"><h1>壁纸库</h1><input id="search" type="search" placeholder="搜索名称或工坊编号" aria-label="搜索壁纸"></div>
+<nav></nav><div id="stats"></div><div id="grid"></div></section>
+<aside><div class="label">预览 <span id="mode"></span></div><div id="stage"></div>
+<h2></h2><p id="info"></p><div class="actions"><button id="use">应用到主界面</button><button id="star" aria-label="收藏">☆</button></div>
+<button id="native" hidden>原生播放 · 实验版</button><div id="framing" hidden><label>场景构图<select id="fit"><option value="cover">自动铺满</option><option value="contain">完整显示</option><option value="fill">拉伸铺满</option></select></label><label>额外放大<input id="zoom" type="range" min="100" max="150" step="1"><span id="amount">100%</span></label><small id="fitHelp"></small><button id="fitReset">恢复自动铺满</button></div><div class="now"><small>已选壁纸</small><strong id="current"></strong><p id="hint" role="status"></p><button id="reset">恢复内置龙娘 · 昼夜自动切换</button></div>
+<p>本地图片或视频放进「我的壁纸」后重新扫描。原生场景需先运行 Wallpaper Engine，可能出现独立渲染窗口。</p><label for="side">侧边栏壁纸</label><select id="side"></select><p id="sideNote">放入 解压目录中的「侧边栏」文件夹 后重新扫描，支持 16 MB 以内的图片。</p></aside></main>
+<script src="/app.js"></script></html>
