@@ -1,5 +1,6 @@
 'use strict'
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),{parentPort}=require('node:worker_threads')
+const {vector,reconcile}=require('./tokens.cjs')
 const files=new Map()
 function scanFile(file){
  const st=fs.statSync(file)
@@ -24,9 +25,12 @@ function scanFile(file){
     else skip=true
     break
    }
+   // A large tool result or compaction is unrelated to token accounting.
+   const kind=skip&&tail.toString('utf8',0,200).match(/"type"\s*:\s*"([^"]+)"/)?.[1]
+   const irrelevant=kind==='compacted'||kind==='response_item'
    const line=skip?null:tail.length?Buffer.concat([tail,part]):part
    tail=Buffer.alloc(0);skip=false;start=i+1;f.offset=pos+start
-   if(!line)continue
+   if(!line){if(!irrelevant)f.bad=(f.bad||0)+1;continue}
    const head=line.toString('utf8',0,200)
    if(!/session_meta|turn_context|token_count|token_usage_record|task_started|task_complete|turn_aborted/.test(head))continue
    try{
@@ -37,21 +41,24 @@ function scanFile(file){
     }else if(type==='turn_context'){
       f.model=typeof p.model==='string'?p.model.slice(0,80):'未知'
     }else if(type==='token_usage_record'&&p.usage){
-      f.detailed=true
-      f.events.push({t:Date.parse(timestamp),specific:!!p.model,model:String(p.model||f.model).slice(0,80),response:p.response_id,turn:p.turn_id,detail:true,last:['input_tokens','cached_input_tokens','output_tokens','reasoning_output_tokens'].map(k=>Math.max(0,Number(p.usage[k])||0))})
+      const last=vector(p.usage)
+      if(!last||!Number.isFinite(Date.parse(timestamp))){f.bad=(f.bad||0)+1;continue}
+      f.events.push({t:Date.parse(timestamp),specific:!!p.model,model:String(p.model||f.model).slice(0,80),response:p.response_id,turn:p.turn_id||f.active,detail:true,last})
     }else if(type==='event_msg'){
       const t=Date.parse(timestamp)
       if(!Number.isFinite(t))continue
+      if(p.type==='task_started'){f.started=true;f.active=p.turn_id}
+      if((p.type==='task_complete'||p.type==='turn_aborted')&&p.turn_id===f.active)f.active=null
       if((p.type==='task_complete'||p.type==='turn_aborted')&&p.turn_id&&!f.review)f.events.push({t,end:p.type,turn:p.turn_id})
       if(p.type==='task_started'&&p.turn_attribution?.turn_trigger==='guardian_review')f.review=true
       if(p.type==='task_started'&&f.review&&p.turn_id)f.events.push({t,turn:p.turn_id,link:{parent:p.turn_attribution?.parent_turn_id,root:p.turn_attribution?.root_turn_id||p.root_turn_id}})
       if(p.type==='task_started'&&!f.review)f.events.push({t,msg:true,turn:p.turn_id})
       if(p.type==='token_count'){
        const r=p.rate_limits
-       const quota=r&&(!r.limit_id||r.limit_id==='codex')?[r.primary,r.secondary].filter(x=>x&&Number.isFinite(x.used_percent)&&x.window_minutes>0).map(x=>[x.window_minutes,x.used_percent,x.resets_at]):[]
-       const fields=['input_tokens','cached_input_tokens','output_tokens','reasoning_output_tokens']
-       const nums=u=>u&&fields.map(k=>Math.max(0,Number(u[k])||0))
-       f.events.push({t,model:f.model,quota,sum:nums(p.info?.total_token_usage),last:nums(p.info?.last_token_usage)})
+       const quota=r&&(!r.limit_id||r.limit_id==='codex')?[r.primary,r.secondary].filter(x=>x&&Number.isFinite(x.used_percent)&&x.used_percent>=0&&x.used_percent<=100&&x.window_minutes>0).map(x=>[x.window_minutes,x.used_percent,x.resets_at]):[]
+       const sum=vector(p.info?.total_token_usage),last=vector(p.info?.last_token_usage)
+       if((p.info?.total_token_usage&&!sum)||(p.info?.last_token_usage&&!last))f.bad=(f.bad||0)+1
+       f.events.push({t,turn:p.turn_id||f.active,model:f.model,quota,sum,last,initial:!f.started})
       }
     }
    }catch{f.bad=(f.bad||0)+1}
@@ -113,6 +120,7 @@ function collect(home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex')){
  const log=[]
  for(const f of entries)if(f.id&&(!account||!f.account||account===f.account))for(const e of f.events)log.push({f,e})
  log.sort((a,b)=>a.e.t-b.e.t)
+ const quality=reconcile(log)
  const titles=new Map(),rounds=new Map(),roundCount=new Map()
  try{
    const index=path.join(home,'session_index.jsonl')
@@ -128,12 +136,12 @@ function collect(home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex')){
    rounds.set(e.turn,{round:n,thread:titles.get(id)||titles.get(f.id)||''})
  }
 
- const links=new Map(),calls=[],hours=new Map(),taskIds=new Map(),periods=new Map(),starts=new Map(),ends=new Map(),groups=new Map(),prev=new Map(),ids=new Map(),seen=new Set(),limits=new Map(),recent=new Map()
- for(const {f,e} of log){
+ const links=new Map(),calls=[],hours=new Map(),taskIds=new Map(),periods=new Map(),starts=new Map(),ends=new Map(),groups=new Map(),ids=new Map(),seen=new Set(),limits=new Map(),recent=new Map()
+ for(const {f,e,tokens} of log){
    if(e.link){links.set(e.turn,e.link);continue}
    if(e.end){ends.set(e.turn,e);continue}
    if(e.msg&&e.turn)starts.set(e.turn,e.t)
-   const key=e.response?'response:'+e.response:e.msg&&e.turn?'turn:'+e.turn:f.id+'|'+e.t+'|'+JSON.stringify(e.quota||[])+'|'+(e.msg?'msg':e.sum||e.last||'')
+   const key=e.response?'response:'+e.response:e.msg&&e.turn?'turn:'+e.turn:JSON.stringify([f.id,e.t,e.turn,e.detail,e.quota,e.sum,e.last,e.msg])
    if(seen.has(key))continue
    seen.add(key)
    for(const [minutes,used,reset] of e.quota||[])if(!f.review){
@@ -146,17 +154,13 @@ function collect(home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex')){
        pts.push(point)
      }
    }
-   if(!e.msg&&!e.detail&&(f.detailed||!e.sum&&!e.last))continue
+   if(!e.msg&&!tokens)continue
    if(!ids.has(f.session))ids.set(f.session,ids.size+1)
    const sid=ids.get(f.session),day=date(e.t)
    let a=[0,0,0,0]
    if(!e.msg){
-     const old=prev.get(f.id)
-     if(e.sum&&old&&e.sum.every((v,i)=>v===old[i]))continue
-     a=e.sum&&old&&e.sum.every((v,i)=>v>=old[i])?e.sum.map((v,i)=>v-old[i]):e.last||e.sum
-     if(e.sum)prev.set(f.id,e.sum)
+     a=tokens
      if(!a[0]&&!a[2])continue
-     a[1]=Math.min(a[1],a[0]);a[3]=Math.min(a[3],a[2])
      if(e.turn&&!taskIds.has(e.turn)&&!f.review)taskIds.set(e.turn,taskIds.size+1)
      const task=taskIds.get(e.turn)
      calls.push({t:e.t,task,model:e.specific&&e.model!=='未知'?e.model:null,review:f.review||e.model==='codex-auto-review'})
@@ -187,6 +191,8 @@ function collect(home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex')){
  const tasks=[...starts].map(([id,start])=>({task:taskIds.get(id),start,end:ends.get(id)?.t||recent.get(id)?.t||start}))
  const windows=[...periods].sort((a,b)=>b[0]-a[0]).map(([reset,points])=>attribute(reset,points,calls,tasks,errors))
  const history=windows.flatMap(w=>w.changes)
+ // Count original readings. The chart omits repeated readings only for display.
+ const rawPoints=new Map(windows.map(w=>[w,w.points]))
  for(const w of windows){
    w.points=w.points.filter((p,i,a)=>!i||i===a.length-1||p[1]!==a[i-1][1]||p[1]!==a[i+1][1])
  }
@@ -211,27 +217,32 @@ function collect(home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex')){
  for(const r of entriesShown){
    if(!r.task||!r.start||r.review)continue
    const end=r.t
-   const span=windows.filter(w=>w.points.some(p=>p[0]>=r.start&&p[0]<=end))
+   const span=windows.filter(w=>rawPoints.get(w).some(p=>p[0]>=r.start&&p[0]<=end))
    let n=0,observed=0,estimated=0,unknown=0,boundary=0
+   const reasons={}
    for(const w of span){
-     const inside=w.points.filter(p=>p[0]>=r.start&&p[0]<=end)
+     const inside=rawPoints.get(w).filter(p=>p[0]>=r.start&&p[0]<=end)
      n+=Math.max(0,inside.length-1)
      for(const c of w.changes){
        if(c.to<r.start||c.to>end)continue
        if(c.from<r.start||c.reason==='首个快照前'){boundary+=c.delta;continue}
        observed+=c.delta
        if(c.task===r.task)estimated+=c.delta
-       else if(!c.task)unknown+=c.delta
+       else if(!c.task){
+         unknown+=c.delta
+         const why=c.reason||'快照证据不足'
+         reasons[why]=(reasons[why]||0)+c.delta
+       }
      }
    }
-   r.cost={n,observed,estimated,unknown,boundary}
+   r.cost={n,observed,estimated,unknown,boundary,reasons}
  }
 
  windows.splice(30)
  const labels={}
  for(const w of windows)for(const row of w.changes)if(row.task&&!labels[row.task])labels[row.task]=true
  for(const r of recent.values())if(r.task&&labels[r.task])labels[r.task]={thread:r.thread,round:r.round}
- return {labels,cost:[...summary.values()],hours:[...hours.values()],windows,latest,rows:[...groups.values()],limits:[...limits.values()],recent:entriesShown,at:Date.now(),errors}
+ return {quality,labels,cost:[...summary.values()],hours:[...hours.values()],windows,latest,rows:[...groups.values()],limits:[...limits.values()],recent:entriesShown,at:Date.now(),errors}
 }
 if(parentPort)parentPort.on('message',()=>{try{parentPort.postMessage(collect())}catch{parentPort.postMessage({failed:true})}})
 module.exports={collect,attribute}

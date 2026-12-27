@@ -1,0 +1,19 @@
+{
+  "assets/day.png": "0f10d2f2f29fbdfe13b0a241a034edd8913e78c806489095f4be4e3b86c99e86",
+  "assets/night.png": "fa8c6fd1d0c051c15684a002264f4fe32bffbbae9dd40686ad9d89b059cf4b6f",
+  "assets/pet-angry.png": "1828ce1916677f747878742e7f180ac46e82c5db2ffada97be53c343003bc4b0",
+  "assets/pet-base.png": "52565c0c91e5a268dcee1f8571066863dfbf450f7c9203a81a3c404c65d45756",
+  "assets/pet-celebrate.png": "e9ad3d0a86626ed2182b614c280ee5e898b1ada5ff923fe4c941c0f700e050dc",
+  "assets/pet-happy.png": "94ef15612f253814067ab81d825af348ba0d3760a9e0f823bbf1fe4f1cd83a52",
+  "assets/pet-nap.png": "37859fb65aa0bd98f536cd5d2d78843b6af93be8794d655c3953aa791e000fd3",
+  "assets/pet-puzzle.png": "6bd27f7ca041bd749797fd7089e215dbccd2be3fd5098294d0404c45832d47f3",
+  "assets/pet-sad.png": "3cf92d4b64c05c342f10d2f1d6a81f620822684f8eaa46836b17a00602a0a52b",
+  "assets/pet-shy.png": "29f46313695daaa8fe0b04cfa5600ef5803a22afd30fc942ef1d0681503d4601",
+  "assets/pet-sleep.png": "6c66a9772c0eaabc3d8d9cf942e99781926ff364949dfb9d2b462f3390278279",
+  "assets/pet-think.png": "45afcae3ac37599e3df2e0e5f0db016e536f11b02f489ae7f06fb1be8e302c1d",
+  "assets/pet-work.png": "ee75edd8b312c8e9e652af7efd1e6818256593a3cbddda9d4f87f2457494585d",
+  "assets/side-day.png": "ed07d157d207d42a2ce74ded7058042ed0373234dcfb8ec64221ec18f8b8316a",
+  "assets/side-night.png": "7ba1a14d2d57f72e5cb77b7af384977ac3f280ee41ee2b8143e6bc03fd082f05",
+  "docs/day.png": "e993793c55bd89465247706957680921c410de472663ba194a6e4a3b0e802c83",
+  "docs/night.png": "d9bb811e41de300c1930be5f086e6b0c24727cf80a92185e7d7f1ea77da934b0"
+}

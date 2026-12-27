@@ -1,0 +1,20 @@
+<!doctype html><html class="dark"><meta charset="utf-8"><body style="margin:0;display:flex">
+<aside id="app-shell-sidebar" data-sidebar-navigation-root style="display:flex;flex-direction:column;width:240px;height:100vh"><button aria-description="5 小时剩余 31%，每周剩余 44%">测试</button></aside>
+<main data-app-shell-main-surface style="height:100vh;flex:1"></main>
+<script>localStorage.setItem('wd.local.appearance.v1',JSON.stringify({pet:true,petBlink:false,size:160}));window.onerror=(e,f,n)=>document.title=e+' at '+n</script>
+<script src="theme.js"></script><script>
+setTimeout(()=>{
+ const pet=document.querySelector('#wd-settings').shadowRoot.querySelector('#pet')
+ const canvas=pet.querySelector('canvas'),ctx=canvas.getContext('2d')
+ const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data
+ let top=canvas.height,bottom=0
+ for(let i=3;i<pixels.length;i+=4)if(pixels[i]>128){
+  const y=Math.floor(i/(canvas.width*4));top=Math.min(top,y);bottom=Math.max(bottom,y)
+ }
+ const rect=canvas.getBoundingClientRect()
+ const result=[__wdStatus(),pet.dataset.ready,pet.dataset.pose,canvas.width,canvas.height,top,bottom,rect.width,rect.height]
+ const pass=pet.dataset.ready==='yes'&&bottom-top>=canvas.height*.75&&rect.width>60&&rect.height>60&&__wdStatus().includes('quota=dual')
+ __wdOff()
+ document.body.textContent=(pass?'PASS ':'FAIL ')+result.join(' / ')
+},2200)
+</script></body></html>

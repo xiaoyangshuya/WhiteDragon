@@ -56,12 +56,15 @@ class DragonDesktop {
   tx.DisposeLocalCopyOfClientHandle();rx.DisposeLocalCopyOfClientHandle();
   return Process.GetProcessById(pi.pid);
  }
- static D Call(string method,object parameters,string session=null){
+ static D Call(string method,object parameters,string session=null,FrameCodec.Payload frameData=null){
   D request=new D{{"id",++id},{"method",method},{"params",parameters}};
   if(session!=null)request["sessionId"]=session;
-  byte[] msg=Encoding.UTF8.GetBytes(json.Serialize(request)+"\0");
+  int count;byte[] msg;
+  string envelope=json.Serialize(request);
+  if(frameData==null){msg=Encoding.UTF8.GetBytes(envelope+"\0");count=msg.Length;}
+  else msg=FrameCodec.Pack(envelope,frameData,out count);
   var task=Task.Run<D>(()=>{
-   tx.Write(msg,0,msg.Length);tx.Flush();
+   tx.Write(msg,0,count);tx.Flush();
    using(var buf=new MemoryStream()){
     for(;;){
       int ch=rx.ReadByte();if(ch<0)throw new EndOfStreamException();
@@ -99,7 +102,7 @@ class DragonDesktop {
  const int Block=786432;
  static string ReadBlock(string choice,long offset,out long total,bool fragments){
   total=0;
-  var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:48754/m/"+choice.Substring(6));
+  var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:48766/m/"+choice.Substring(6));
   req.Proxy=null;req.AllowAutoRedirect=false;req.Timeout=4000;req.ReadWriteTimeout=4000;
   if(fragments)req.Headers["X-Dragon-Fragments"]="1";
   req.AddRange(offset,offset+Block-1);
@@ -155,6 +158,34 @@ class DragonDesktop {
   });
  }
 
+ static readonly Dictionary<string, Task<string>> usageJobs = new Dictionary<string, Task<string>>();
+ // Keep pipe access and serialization on the host thread.
+ static string FetchUsage(string studio){
+  try{
+    string token=File.ReadAllText(Path.Combine(studio,"session")).Trim();
+   const string origin="http://127.0.0.1:48766";
+   var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(origin+"/panel/usage");
+   req.Proxy=null;req.AllowAutoRedirect=false;req.Method="POST";req.ContentLength=0;
+   req.Headers["Origin"]=origin;req.Headers["X-Studio"]=token;req.Timeout=15500;req.ReadWriteTimeout=15500;
+   using(var response=req.GetResponse())using(var reader=new StreamReader(response.GetResponseStream())){
+    string data=reader.ReadToEnd();
+    return data.Length<2000000?data:null;
+   }
+  }catch(Exception){return null;}
+ }
+ static bool PollUsage(D page,string studio,string tid){
+  Task<string> job;
+  if(!usageJobs.TryGetValue(tid,out job)){
+   usageJobs[tid]=Task.Run(()=>FetchUsage(studio));
+   return false;
+  }
+  if(!job.IsCompleted)return false;
+  usageJobs.Remove(tid);
+  string data=job.Result;
+  string payload=data==null?"null":"JSON.parse("+json.Serialize(data)+")";
+  Run(page,"globalThis.__wdReply?.(0,"+payload+");'done'");
+  return true;
+ }
  static void Panel(D page,string studio,string op){
   var split=op.IndexOf('/');
   int n;
@@ -170,9 +201,9 @@ class DragonDesktop {
     if(cmd=="engine/mute"||cmd=="engine/unmute"){
      Scene.Sound(cmd.Substring(7));cmd="list";
     }
-    if(cmd.Length>2600||!System.Text.RegularExpressions.Regex.IsMatch(cmd,@"\A(usage|list|scan|apply/([0-9a-f]{24})?|native/[0-9a-f]{24}|view/(cover|contain|fill)/(1[0-4][0-9]|150)|side/([a-zA-Z0-9_.!~*'()-]|%[0-9A-F]{2})*)\z"))throw new InvalidDataException();
+    if(cmd.Length>2600||!System.Text.RegularExpressions.Regex.IsMatch(cmd,@"\A(list|scan|apply/([0-9a-f]{24})?|native/[0-9a-f]{24}|view/(cover|contain|fill)/(1[0-4][0-9]|150)|side/([a-zA-Z0-9_.!~*'()-]|%[0-9A-F]{2})*)\z"))throw new InvalidDataException();
    string token=File.ReadAllText(Path.Combine(studio,"session")).Trim();
-   const string origin="http://127.0.0.1:48754";
+   const string origin="http://127.0.0.1:48766";
    var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(origin+"/panel/"+cmd);
    req.Proxy=null;req.AllowAutoRedirect=false;req.Method="POST";req.ContentLength=0;
    req.Headers["Origin"]=origin;req.Headers["X-Studio"]=token;req.Timeout=5000;req.ReadWriteTimeout=5000;
@@ -216,7 +247,6 @@ class DragonDesktop {
 
   [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindow(string cls,string title);
   [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
-  [DllImport("user32.dll")]static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
   [DllImport("user32.dll")]static extern bool PostMessage(IntPtr h,uint msg,IntPtr w,IntPtr l);
   [DllImport("user32.dll")]static extern bool GetClientRect(IntPtr h,out Rect r);
   [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,uint flags);
@@ -250,7 +280,7 @@ class DragonDesktop {
    retried=true;
    return "scene:starting";
   }
-  static Task<string> pending;
+  static Task<FrameCodec.Payload> pending;
   static bool Own(IntPtr h,string label,string exe){
    if(h==IntPtr.Zero||FindWindow(null,label)!=h)return false;
    int pid;GetWindowThreadProcessId(h,out pid);
@@ -261,7 +291,7 @@ class DragonDesktop {
     IntPtr h=FindWindow(null,title);
     if(Own(h,title,engine))PostMessage(h,16,IntPtr.Zero,IntPtr.Zero);
    }
-   samples.Clear();serial++;lastSize="";ReleaseBuffer();meter.Restart();baseline=-1;captureTicks=sendTicks=0;captured=sent=0;
+   samples.Clear();accelerated=false;serial++;lastSize="";ReleaseBuffer();meter.Restart();baseline=-1;captureTicks=sendTicks=0;captured=sent=0;
    win=IntPtr.Zero;key=title=fault=engine="";empty=0;pending=null;
   }
   public static void Sync(string wanted){
@@ -317,22 +347,27 @@ class DragonDesktop {
   static long captureTicks,sendTicks;
   static int captured,sent;
   static readonly object scratch=new object();
-  static System.Drawing.Bitmap buffer;
+
+  static readonly CaptureSource capture=new CaptureSource();
+  static volatile bool accelerated;
+  static volatile int pauseGeneration;
+  static volatile string captureMode="warming";
   static readonly MemoryStream encoded=new MemoryStream();
   static void ReleaseBuffer(){
    if(!Monitor.TryEnter(scratch))return;
    try{
-    if(buffer!=null)buffer.Dispose();
-    buffer=null;encoded.SetLength(0);encoded.Capacity=0;
+    capture.Dispose();
+    encoded.SetLength(0);encoded.Capacity=0;FrameCodec.Release();
    }finally{Monitor.Exit(scratch);}
   }
-  static string Frame(IntPtr h,string label,string exe){
+  static volatile string profile="balanced";
+  static FrameCodec.Payload Frame(IntPtr h,string label,string exe,int owner,int generation){
    // A worker thread can inherit a different DPI context. Measure and paint in
    // physical pixels in the SAME scope, then restore the pool thread's context.
    IntPtr prior=SetThreadDpiAwarenessContext(new IntPtr(-4));
    try{
     Rect r;
-    if(prior==IntPtr.Zero||!Own(h,label,exe)||!GetClientRect(h,out r)||r.w<100||r.h<100||r.w>4096||r.h>2400)return "";
+    if(prior==IntPtr.Zero||!Own(h,label,exe)||!GetClientRect(h,out r)||r.w<100||r.h<100||r.w>4096||r.h>2400)return FrameCodec.Empty;
     string size=r.w+"×"+r.h;
     if(lastSize!=size){
      Rect bounds;GetWindowRect(h,out bounds);
@@ -341,34 +376,28 @@ class DragonDesktop {
     }
     resolution=size;
     lock(scratch){
-     if(buffer==null||buffer.Width!=r.w||buffer.Height!=r.h){
-      if(buffer!=null)buffer.Dispose();
-      buffer=new System.Drawing.Bitmap(r.w,r.h,System.Drawing.Imaging.PixelFormat.Format32bppRgb);
-     }
-     using(var g=System.Drawing.Graphics.FromImage(buffer)){
-      var dc=g.GetHdc();
-      try{if(!PrintWindow(h,dc,3))return "";}finally{g.ReleaseHdc(dc);}
-     }
-     int peaks=0;
-     for(int y=10;y<r.h&&peaks<4;y+=30)for(int x=10;x<r.w&&peaks<4;x+=30)if(buffer.GetPixel(x,y).GetBrightness()>.025)peaks++;
-     if(peaks<4)return "";
-     encoded.Position=0;encoded.SetLength(0);
-     buffer.Save(encoded,System.Drawing.Imaging.ImageFormat.Jpeg);
-     return Convert.ToBase64String(encoded.GetBuffer(),0,(int)encoded.Length);
+     if(owner!=serial||generation!=pauseGeneration)return FrameCodec.Empty;
+     try{
+      if(!capture.Read(h,r.w,r.h,accelerated))return FrameCodec.Empty;
+      captureMode=capture.Mode+" · 回退 "+capture.Fallbacks+" · 无新帧 "+capture.Repeats;
+      if(capture.Current==null)return null;
+      return FrameCodec.Encode(capture.Current,encoded,profile);
+     }finally{if(owner!=serial||generation!=pauseGeneration)capture.Dispose();}
     }
    }finally{if(prior!=IntPtr.Zero)SetThreadDpiAwarenessContext(prior);}
   }
 
 static Stopwatch meter=Stopwatch.StartNew();
-  static int baseline;
+  static int baseline=-1;
+  static string sampleMode="";
   static Queue<string> samples=new Queue<string>();
   static void QueueFrame(){
    var h=win;var name=title;var exe=engine;
-   int owner=serial;
+   int owner=serial,generation=pauseGeneration;
    frameWait.Restart();pending=Task.Run(()=>{
     var sw=Stopwatch.StartNew();
-    string data=Frame(h,name,exe);
-    if(owner==serial){Interlocked.Add(ref captureTicks,sw.ElapsedMilliseconds);Interlocked.Increment(ref captured);}
+    var data=Frame(h,name,exe,owner,generation);
+    if(data!=null&&owner==serial&&generation==pauseGeneration){Interlocked.Add(ref captureTicks,sw.ElapsedMilliseconds);Interlocked.Increment(ref captured);}
     return data;
    });
   }
@@ -396,26 +425,36 @@ static Stopwatch meter=Stopwatch.StartNew();
     if(!((string)frame["url"]).StartsWith("app://-/",StringComparison.Ordinal))return "skip";
     D world=Call("Page.createIsolatedWorld",new {frameId=frame["id"],worldName="WhiteDragonTheme"},session);
     if(world==null)return "scene:starting";
-    Func<string,string> send=code=>{
-     D result=Call("Runtime.evaluate",new {expression=code,contextId=world["executionContextId"],returnByValue=true},session);
+    Func<string,FrameCodec.Payload,string> send=(code,jpeg)=>{
+     D result=Call("Runtime.evaluate",new {expression=code,contextId=world["executionContextId"],returnByValue=true},session,jpeg);
      if(result==null||result.ContainsKey("exceptionDetails"))return "scene:starting";
      var answer=(D)result["result"];
      return answer.ContainsKey("value")?Convert.ToString(answer["value"]):"scene:starting";
     };
     int shown;
-    string[] info=(send("globalThis.__wdView?.('"+parts[0]+"',"+parts[1]+",true)")??"").Split('|');
+    string[] info=(send("globalThis.__wdView?.('"+parts[0]+"',"+parts[1]+",true)",null)??"").Split('|');
     if(info[0]=="paused"){PauseCapture();return "scene:paused";}
-    if(info[0]=="busy"){Thread.Sleep(55);return "scene:playing";}
+    if(info[0]=="busy"){Thread.Sleep(12);return "scene:playing";}
     if(int.TryParse(info[0],out shown)){
-     if(baseline<0||shown<baseline){baseline=shown;meter.Restart();}
+     profile=info.Length>3?info[3]:"balanced";
+     bool front=info.Length>4&&info[2]=="front"&&(info[3]=="balanced"||info[3]=="smooth");
+     string trial=front?CaptureTrial.Read(studio):"";
+     accelerated=front&&(trial==""?info[4]=="auto":trial=="on");
+     string mode=info.Length>3?info[3]+" "+info[2]+(trial==""?"":" test-"+trial)+(accelerated?" auto":" compat"):"warming";
+     if(baseline<0||shown<baseline||sampleMode!=mode){
+      baseline=shown;sampleMode=mode;meter.Restart();
+      Interlocked.Exchange(ref captureTicks,0);Interlocked.Exchange(ref captured,0);
+      sendTicks=sent=0;
+     }
      if(meter.ElapsedMilliseconds>4000){
       double fps=Math.Max(0,shown-baseline)/meter.Elapsed.TotalSeconds;
       baseline=shown;meter.Restart();
       string stats=String.Format(System.Globalization.CultureInfo.InvariantCulture,"{0} · {1:0.0} fps",resolution,fps);
       long captureMs=Interlocked.Exchange(ref captureTicks,0)/Math.Max(1,Interlocked.Exchange(ref captured,0));
       long sendMs=sendTicks/Math.Max(1,sent);sendTicks=sent=0;
-      stats+=" · 取帧 "+captureMs+" ms · 传输 "+sendMs+" ms";
+      stats+=" · "+mode+" · "+captureMode+" · 取帧 "+captureMs+" ms · 传输 "+sendMs+" ms";
       if(info.Length>=2 && info[1].Length<80)stats+=" · "+info[1];
+      if(info.Length>=6 && info[5].Length>0 && info[5].Length<80)stats+=" · "+info[5];
       samples.Enqueue(DateTime.Now.ToString("HH:mm:ss")+"  "+view+"  "+stats);
       if(samples.Count>15)samples.Dequeue();
       try{
@@ -424,15 +463,21 @@ static Stopwatch meter=Stopwatch.StartNew();
       }catch(IOException){}
      }
     }
+    // Reuse one session across more frames and compensate for sleep drift.
     var clock=Stopwatch.StartNew();
+    int period=FramePeriod(info);
+    long due=0;
     do{
-     long t=clock.ElapsedMilliseconds;
      report=Tick(page,report,send);
-     if(report=="scene:busy"){Thread.Sleep(55);report="scene:playing";}
-     else if(report!="scene:playing")break;
-     int delay=FramePeriod(info)-(int)(clock.ElapsedMilliseconds-t);
+     if(report=="scene:busy"){
+      Thread.Sleep(12);report="scene:playing";due=clock.ElapsedMilliseconds;
+      continue;
+     }
+     if(report!="scene:playing")break;
+     due=Math.Max(due+period,clock.ElapsedMilliseconds);
+     int delay=(int)(due-clock.ElapsedMilliseconds);
      if(delay>0)Thread.Sleep(delay);
-    }while(clock.ElapsedMilliseconds<220);
+    }while(clock.ElapsedMilliseconds<(period<=100?360:220));
     return report;
    }finally{Call("Target.detachFromTarget",new {sessionId=session});}
   }
@@ -440,10 +485,14 @@ static Stopwatch meter=Stopwatch.StartNew();
 
 
   public static void PauseCapture(){
+   accelerated=false;pauseGeneration++;ReleaseBuffer();
    empty=0;blankWait.Reset();baseline=-1;captureTicks=sendTicks=0;captured=sent=0;
-   if(pending!=null && pending.IsCompleted){if(pending.IsFaulted)GC.KeepAlive(pending.Exception);pending=null;}
+   if(pending!=null){
+    pending.ContinueWith(t=>GC.KeepAlive(t.Exception),TaskContinuationOptions.OnlyOnFaulted);
+    pending=null;
+   }
   }
-  static string Tick(D page,string report,Func<string,string> send){
+  static string Tick(D page,string report,Func<string,FrameCodec.Payload,string> send){
    if(key=="")return report;
    if(fault!="")return "scene:"+fault;
    if(win==IntPtr.Zero){
@@ -457,7 +506,7 @@ static Stopwatch meter=Stopwatch.StartNew();
    }
    if(report=="scene:paused"){empty=0;blankWait.Reset();baseline=-1;captureTicks=sendTicks=0;captured=sent=0;return report;}
    if(pending==null)QueueFrame();
-   string data="";
+   var data=FrameCodec.Empty;
    try{
     if(!pending.Wait(95)){
      if(frameWait.ElapsedMilliseconds>=3000)return Recover("timeout");
@@ -466,7 +515,8 @@ static Stopwatch meter=Stopwatch.StartNew();
     data=pending.Result;
    }catch{}
    pending=null;
-   if(data==""){
+   if(data==null){QueueFrame();return "scene:playing";}
+   if(data==FrameCodec.Empty){
     if(++empty==1)blankWait.Restart();
     if(empty>=6&&blankWait.ElapsedMilliseconds>=1800)return Recover("empty");
     return "scene:starting";
@@ -475,7 +525,7 @@ static Stopwatch meter=Stopwatch.StartNew();
    empty=0;blankWait.Reset();
    QueueFrame();
    var timing=Stopwatch.StartNew();
-   string answer=send("globalThis.__wdFrame?.('"+data+"')");
+   string answer=send("globalThis.__wdFrame?.('"+FrameCodec.Marker+"')",data);
    sendTicks+=timing.ElapsedMilliseconds;sent++;
    return answer;
   }
@@ -512,20 +562,26 @@ static Stopwatch meter=Stopwatch.StartNew();
  }
  static string Bundle(){
   string js=File.ReadAllText(Path.Combine(root,"theme.js"));
-  return js.Replace("___ASSETS___",json.Serialize(new []{
+  foreach(string name in new[]{"styles","pet","media"}){
+   string token="___"+name.ToUpperInvariant()+"_MODULE___;";
+   if(!js.Contains(token))throw new InvalidDataException("Missing theme module: "+name);
+   js=js.Replace(token,File.ReadAllText(Path.Combine(root,"theme-"+name+".js")));
+  }
+  return js.Replace("___VIDEO_CACHE_MODULE___",File.ReadAllText(Path.Combine(root,"theme-video-cache.js"))).Replace("___SCENE_LAYER_MODULE___",File.ReadAllText(Path.Combine(root,"theme-scene.js"))).Replace("___POWER_MODULE___",File.ReadAllText(Path.Combine(root,"theme-power.js"))).Replace("___PET_LAYOUT_MODULE___",File.ReadAllText(Path.Combine(root,"theme-pet-layout.js"))).Replace("___SCENE_SETTINGS_MODULE___",File.ReadAllText(Path.Combine(root,"theme-scene-settings.js"))).Replace("___MIRRORS_MODULE___",File.ReadAllText(Path.Combine(root,"theme-mirrors.js"))).Replace("___PAINTER_MODULE___",File.ReadAllText(Path.Combine(root,"theme-painter.js"))).Replace("___SPRITES_MODULE___",File.ReadAllText(Path.Combine(root,"theme-sprites.js"))).Replace("___USAGE_MODULE___",File.ReadAllText(Path.Combine(root,"theme-usage.js"))).Replace("___QUOTA_MODULE___",File.ReadAllText(Path.Combine(root,"theme-quota.js"))).Replace("___ASSETS___",json.Serialize(new []{
    Image("night"),Image("day"),
-   Image("side-night"),Image("side-day")}));
+   Image("side-night"),Image("side-day"),
+    Image("pet-sleep"),Image("pet-happy"),Image("pet-think"),Image("pet-work"),Image("pet-celebrate"),Image("pet-sad"),Image("pet-puzzle"),Image("pet-shy"),Image("pet-angry"),Image("pet-nap"),Image("pet-base")}));
  }
  static int Main(string[] args){
   try{
    checkOnly=args.Length==1&&(args[0]=="check"||args[0]=="probe");
-   Log("White Dragon 0.9.0-rc5; mode="+(checkOnly?"check":"desktop")+" argc="+args.Length);
+   Log("White Dragon 0.9.1-rc5; mode="+(checkOnly?"check":"desktop")+" argc="+args.Length);
    if(!checkOnly&&args.Length!=1){Log("Invalid argument count");return 2;}
    if(!checkOnly&&args[0]!="desktop"){Log("Unexpected startup parameter");return 2;}
    string exe=Installed();
    Log("Package: "+new DirectoryInfo(Path.GetDirectoryName(exe)).Parent.Name);
    string script=Bundle();
-   if(checkOnly){Log("OK: four wallpapers and style loaded.");return 0;}
+   if(checkOnly){Log("OK: theme modules and 15 images loaded.");return 0;}
    if(args.Length!=1)return 2;
    Log("Assets ready");
    if(!exe.StartsWith(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"WindowsApps","OpenAI.Codex_"),StringComparison.OrdinalIgnoreCase)||!exe.EndsWith(@"__2p2nqsd0c76g0\app\ChatGPT.exe",StringComparison.OrdinalIgnoreCase)||!File.Exists(exe)){Log("Package path check failed");return 3;}
@@ -534,7 +590,7 @@ static Stopwatch meter=Stopwatch.StartNew();
    if(File.Exists(stop))File.Delete(stop);
    Log("Starting ChatGPT from package");using(Process proc=Start(exe)){
     Log("Started PID="+proc.Id+"; waiting for pipe");
-    var applied=new HashSet<string>();bool off=false;
+    var applied=new HashSet<string>();bool off=false,restoreConfirmed=false;
     string studio=Path.Combine(root,"..","WallpaperStudio");
     string heartbeat=Path.Combine(studio,"heartbeat");
     int rounds=0;string prev="";
@@ -555,11 +611,12 @@ static Stopwatch meter=Stopwatch.StartNew();
      }catch(FileNotFoundException){}catch(IOException){Thread.Sleep(150);continue;}
      if(off||scene=="")Scene.Sync("");
      bool changed=false,menu=false;
+     var openTargets=new HashSet<string>();
      foreach(D page in (System.Collections.IEnumerable)pages["targetInfos"]){
       string tid=(string)page["targetId"];
       if((string)page["type"]!="page")continue; windows++;if(!((string)page["url"]).StartsWith("app://-/",StringComparison.Ordinal))continue;
-      local++;if(off){
-       if(applied.Contains(tid)&&Run(page,"globalThis.__wdOff?.();'restored'")=="restored"){applied.Remove(tid);Log("Restored native styles.");}
+      openTargets.Add(tid);local++;if(off){
+       if(applied.Contains(tid)&&Run(page,"globalThis.__wdOff?.();(globalThis.__wdStatus||document.querySelector('#wd-settings,#wd-quota,#wd-local-style,[data-wd-layer],[data-wd-opaque]'))?'pending':'restored'")=="restored"){applied.Remove(tid);Log("Restored native styles.");}
        continue;
       }
       string update="globalThis.__wdLibrary?.("+json.Serialize(choice)+","+(scene!=""?"true":"false")+")";
@@ -572,7 +629,9 @@ static Stopwatch meter=Stopwatch.StartNew();
        int pos=state.IndexOf("#desk#",StringComparison.Ordinal);
        if(pos>=0){
         string op=state.Substring(pos+6);state=state.Substring(0,pos);
-        if(op=="menu")menu=true;
+        if(op=="0/usage"){menu=true;if(PollUsage(page,studio,tid))changed=true;}
+        else if(op=="menu")menu=true;
+        else if(op=="")usageJobs.Remove(tid);
         else if(op!=""){
          Panel(page,studio,op);
          changed=true;
@@ -590,11 +649,16 @@ static Stopwatch meter=Stopwatch.StartNew();
       }
       lastState=state;if(state.StartsWith("applied")){active++;applied.Add(tid);}
      }
+     foreach(string target in usageJobs.Keys.Where(k=>!openTargets.Contains(k)).ToArray())usageJobs.Remove(target);
      try{if(active>0&&!off){
        if(lastHeartbeat!=report||keepAlive.ElapsedMilliseconds>=5000){
         File.WriteAllText(heartbeat,report);lastHeartbeat=report;keepAlive.Restart();
        }
       }else{lastHeartbeat=null;if(File.Exists(heartbeat))File.Delete(heartbeat);}}catch(IOException){}
+     if(off&&!restoreConfirmed){
+      applied.IntersectWith(openTargets);
+      if(applied.Count==0){Log("Restore complete.");restoreConfirmed=true;}
+     }
      string summary="pages="+windows+" local="+local+" active="+active+" "+lastState+" media="+(report.StartsWith("progress:")?"transfer":report);
      if(summary!=prev){Log(summary);prev=summary;}
      if(++rounds==12&&active==0&&!off)Log("No matching shell yet. Check desktop version.");

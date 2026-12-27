@@ -46,4 +46,4 @@
 |[ChatGPT](https://openai.com/policies/terms-of-use/) · OpenAI|本机客户端与图标引用。项目不授予商标、客户端或服务权限。|
 |[Wallpaper Engine](https://www.wallpaperengine.io/) · Wallpaper Engine Team、[Steam](https://store.steampowered.com/subscriber_agreement/) · Valve|可选本地集成。程序和创意工坊内容独立取得，不随本包提供。|
 
-界面使用本机 Segoe UI、Microsoft YaHei、通用字体及系统回退。没有打包 Saira 字体。图标、插画、脚本内 PNG 和示意图的范围见 [SOURCES.md](SOURCES.md)。本仓库 [MIT](LICENSE) 仅覆盖可授权代码和文档文字。
+界面使用本机 Segoe UI、Microsoft YaHei、通用字体及系统回退。没有打包 Saira 字体。图标、插画、原脚本内 PNG（现为 assets/pet-*.png） 和示意图的范围见 [SOURCES.md](SOURCES.md)。本仓库 [MIT](LICENSE) 仅覆盖可授权代码和文档文字。

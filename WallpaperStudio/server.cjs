@@ -1,5 +1,5 @@
 const http=require('node:http'),fs=require('node:fs'),p=require('node:path'),cp=require('node:child_process'),{randomBytes}=require('node:crypto'),{scan,type}=require('./library.cjs')
-const test=process.argv.includes('--test'),base=test?process.argv[3]:p.dirname(__dirname),dir=p.join(base,'WallpaperStudio'),port=test?48734:48754
+const test=process.argv.includes('--test'),base=test?process.argv[3]:p.dirname(__dirname),dir=p.join(base,'WallpaperStudio'),port=test?48734:48766
 const origin='http://127.0.0.1:'+port,token=()=>randomBytes(24).toString('hex'),key=token()
 const path=n=>p.join(dir,n)
 function read(n){try{return fs.readFileSync(path(n),'utf8').trim()}catch{return ''}}

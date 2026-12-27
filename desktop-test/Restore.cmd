@@ -1,11 +1,12 @@
 @echo off
 setlocal
 cd /d "%~dp0" || exit /b 1
-echo [%date% %time%] RESTORE requested>>"status.log"
-(echo restore) >"stop.flag" || (
- echo Cannot write stop.flag. Check folder permissions.
- exit /b 1
-)
-echo Restore requested. This does not start ChatGPT.
-if /i not "%~1"=="check" timeout /t 5
-exit /b 0
+if /i "%~1"=="check" goto check
+if not "%~1"=="" exit /b 2
+powershell.exe -NoProfile -File ".\Restore.ps1"
+set "result=%errorlevel%"
+if not "%result%"=="0" pause
+exit /b %result%
+:check
+powershell.exe -NoProfile -File ".\Restore.ps1" -SelfTest
+exit /b %errorlevel%

@@ -1,6 +1,16 @@
-﻿param([ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+)?$')][string]$Version='0.9.0-rc5')
+﻿param([ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+)?$')][string]$Version='0.9.1-rc5')
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath $PSScriptRoot
+if($Version -ne '0.9.1-rc5'){throw 'Package version must match the host and installer.'}
+foreach($file in 'Install.ps1','desktop-test\Start.cmd','desktop-test\DragonStudio.cs','README.md','docs\GUIDE.md'){
+ if(!(Get-Content -LiteralPath $file -Raw -Encoding UTF8).Contains($Version)){throw "Version mismatch: $file"}
+}
+foreach($file in 'desktop-test\DragonStudio.cs','desktop-test\theme.js','WallpaperStudio\server.cjs','README.md','docs\GUIDE.md'){
+ $text=Get-Content -LiteralPath $file -Raw -Encoding UTF8
+ if(!$text.Contains('48766') -or $text.Contains('48765')){throw "Manager port mismatch: $file"}
+}
+& (Join-Path $PSScriptRoot 'desktop-test\Activate.ps1') -SelfTest
+& (Join-Path $PSScriptRoot 'desktop-test\Restore.ps1') -SelfTest
 . (Join-Path $PSScriptRoot 'ReleaseFiles.ps1')
 foreach($f in $files){
  if($f -eq 'desktop-test\DragonStudio.exe'){continue}
@@ -8,6 +18,8 @@ foreach($f in $files){
  if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or !$item.Length){throw "Invalid release file: $f"}
  if($f -match '\.c?js$'){& node.exe --check $f;if($LASTEXITCODE){throw "Invalid script: $f"}}
 }
+& node.exe tests/render.cjs
+if($LASTEXITCODE){throw 'Offline tests failed'}
 $target=Join-Path $PSScriptRoot 'dist'
 [void][IO.Directory]::CreateDirectory($target)
 $stem="WhiteDragon-$Version-win-x64"
@@ -20,7 +32,8 @@ $bin=Join-Path $stage 'DragonStudio.exe'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
 try {
- & $csc /nologo /codepage:65001 /r:System.Web.Extensions.dll /r:System.Drawing.dll /win32manifest:desktop-test\physical.manifest /target:winexe "/out:$bin" desktop-test\DragonStudio.cs
+ $refs=@('Foundation','Graphics','Storage','System','UI')|ForEach-Object {"/r:$env:SystemRoot\System32\WinMetadata\Windows.$_.winmd"}
+ & $csc @refs /r:System.Runtime.dll /r:System.Runtime.InteropServices.dll /r:System.Runtime.WindowsRuntime.dll /r:System.Runtime.InteropServices.WindowsRuntime.dll /nologo /codepage:65001 /r:System.Web.Extensions.dll /r:System.Drawing.dll /win32manifest:desktop-test\physical.manifest /target:winexe "/out:$bin" desktop-test\DragonStudio.cs desktop-test\FrameCodec.cs desktop-test\SceneCapture.cs desktop-test\CaptureSource.cs desktop-test\CaptureTrial.cs
  if($LASTEXITCODE){throw "Build failed"}
  $zip=[IO.Compression.ZipFile]::Open($out,[IO.Compression.ZipArchiveMode]::Create)
  try{
