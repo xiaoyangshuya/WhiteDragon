@@ -128,7 +128,7 @@ const server=http.createServer((req,res)=>{
   }
   if(req.headers['x-studio']!==key||req.method!=='POST'||req.headers.origin!==origin)return fail()
   last=Date.now()
-  if(u==='/panel/usage')return stats().then(data=>{if(!res.destroyed)json(data)})
+  if(u==='/panel/usage')return Promise.all([stats(),test?null:require('./official-quota.cjs').read()]).then(([data,official])=>{if(!res.destroyed)json({...data,official})})
   if(u.startsWith('/panel/')){inline=true;u=u.slice(6);if(u==='/folder')return fail()}
   if(u==='/status')return json(status())
   if(u==='/list'||u==='/scan'){

@@ -15,7 +15,7 @@ if not exist "DragonStudio.exe" goto missing
 if errorlevel 1 goto preflight
 echo [%time%] Preflight passed. Requesting package activation.>>"status.log"
 echo [2/3] Requesting Windows package activation...
-powershell.exe -NoProfile -File ".\Activate.ps1" 2>>"launcher-error.log"
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File ".\Activate.ps1" 2>>"launcher-error.log"
 if errorlevel 1 goto failure
 rem Successful launch requires no console.
 exit /b 0

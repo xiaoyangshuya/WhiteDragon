@@ -1,4 +1,4 @@
-(function createUsage(load,{readIntervals,markChat,visibleRemaining,chatDelta,isDisposed}){
+(function createUsage(load,{historyRows=()=>[],readQuota,showNative,readIntervals,markChat,visibleRemaining,chatDelta,isDisposed}){
  const host=document.createElement('div'),root=host.attachShadow({mode:'closed'})
  document.body.append(host)
  function el(p,tag,cls='',text=''){
@@ -58,10 +58,11 @@
  const head=el(d,'header'),title=el(head,'div')
  el(title,'h2','','额度与用量')
  const stamp=el(title,'small'),actions=el(head,'div','row')
+ if(showNative)btn(actions,'查看原生额度',()=>{d.close();showNative()})
  const reload=btn(actions,'刷新',()=>refresh())
  const close=btn(actions,'×',()=>d.close(),'x');close.setAttribute('aria-label','关闭用量面板')
  const main=el(d,'div')
- let period=0,data,tab=0,range=0,busy=false
+ let historicalOpen=false,period=0,data,tab=0,range=0,busy=false
  const num=n=>n.toLocaleString('en-US'),fmt=n=>n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e4?(n/1e3).toFixed(1)+'K':num(n)
  const pct=(n,z)=>z?(100*n/z).toFixed(1)+'%':'—'
  const date=t=>new Date(t).toLocaleDateString('sv-SE'),time=t=>new Date(t).toTimeString().slice(0,5)
@@ -304,11 +305,24 @@
    const why=Object.entries(c.reasons||{}).sort((a,b)=>b[1]-a[1])[0]?.[0]
    return '账户 +'+pp(c.observed)+' · '+(why||'其他任务')
  }
+ function activity(p,first){
+ const a=data.activity,latest=data.recent.find(x=>!x.review)?.t
+ if(a&&date(a.t)>=first){
+   const b=el(p,'article','spot'),h=el(b,'div','line')
+   el(h,'b','a','最近活动 · ChatGPT')
+   el(h,'small','',date(a.t)+' '+clock(a.t)+' 更新')
+   el(b,'h3','roundname',a.title)
+   el(b,'small','note','本机会话索引共 '+a.count+' 个会话 · 更新时间不代表完成时间')
+ }
+ const stamp=latest?date(latest)+' '+clock(latest):'暂无记录'
+ const stale=!latest||date(latest)!==date(Date.now())||a?.t>latest+60000
+ el(p,'small',stale?'warn':'note','本机用量记录截至 '+stamp+(stale?'。以下仅统计有明细的本机日志，可能不完整。':''))
+}
  function lastTurn(p,first){
    const r=data.recent.find(x=>!x.review&&date(x.t)>=first)
    if(!r)return
    const b=el(p,'article','spot'),h=el(b,'div','line')
-   el(h,'b','a',r.cancelled?'最近中断':r.done?'最近完成':'最近记录 · 暂计')
+   el(h,'b','a',r.cancelled?'本机日志 · 中断':r.done?'本机日志 · 已完成':'本机日志 · 暂计')
    btn(h,'查看单轮明细 ↗',()=>{tab=2;taskKind='main';render()},'primary')
    el(b,'h3','roundname',roundTitle(r))
    const line=el(b,'div','line')
@@ -317,20 +331,71 @@
    el(b,'small','note',taskName(r.task)+' · '+r.model+' · '+date(r.t).slice(5)+' '+(r.start?clock(r.start)+' – ':'')+clock(r.t))
  }
 
- function render(){
-   main.replaceChildren()
-   const now=Date.now()
-   stamp.textContent='服务端额度快照　·　本机汇总于 '+time(data.at)
-   const limits=el(main,'div','limits')
-   for(const [duration,name,color] of [[300,'5 小时','ac'],[10080,'每周','sky']]){
-     const q=data.limits.find(q=>q.minutes===duration)
-     const expired=q?.reset&&q.reset*1000<=now
-     const item=el(limits,'article'),r=el(item,'div','line')
-     el(r,'b','',name+'额度')
-     el(r,'b',color==='ac'?'a':'s',!q||expired?'—':'已用 '+q.used+'%')
-     bar(item,[[expired?0:q?.used||0,color]])
-     el(item,'small','',!q?'暂无本机快照':expired?'已过重置时间，等待新记录':'剩余 '+(100-q.used)+'%'+(q.reset?'　·　'+date(q.reset*1000).slice(5)+' '+time(q.reset*1000)+' 重置':'')+'　·　'+date(q.t).slice(5)+' '+clock(q.t)+' 快照')
+ function usageOverview(parent,first){
+ const history=historyRows().filter(r=>!first||date(r[0])>=first)
+ const h=el(parent,'div','line')
+ el(h,'h3','',tab===3?'5 小时额度 · 最近 5 小时':'本机观测到的额度变化')
+ if(!history.length){el(parent,'small','note','暂无额度记录。展开侧栏后开始采集。');return}
+ const selected=tab===3?history.filter(r=>r[0]>=Date.now()-18000000):history
+ if(!selected.length){el(parent,'small','note','最近 5 小时没有读数');return}
+ const latest=selected.at(-1)[0]
+ el(h,'small','',date(latest).slice(5)+' '+time(latest)+' 更新')
+ for(const i of (tab===3?[1]:[1,2])){
+   const points=selected.filter(r=>r[i]!=null)
+   if(!points.length)continue
+   let delta=0,comparisons=0
+   const byDay=new Map()
+   for(const [j,r] of points.entries()){
+     const day=date(r[0]),prev=points[j-1]
+     if(!byDay.has(day))byDay.set(day,{t:r[0],n:0,delta:0,last:r[i]})
+     const bucket=byDay.get(day);bucket.last=r[i]
+     if(!prev||r[0]-prev[0]>900000||r[i]>prev[i]||date(prev[0])!==day)continue
+     const drop=prev[i]-r[i]
+     delta+=drop;comparisons++;bucket.n++;bucket.delta+=drop
    }
+   const row=el(parent,'div','line')
+   el(row,'b',i===1?'a':'s',(i===1?'5 小时':'每周')+' · 剩余 '+points.at(-1)[i]+'%')
+   el(row,'span','',comparisons?'累计观察到下降 '+ +delta.toFixed(2)+' 个百分点':'等待第二次读数')
+   bar(parent,[[points.at(-1)[i],i===1?'ac':'sky']])
+   if(i===1){
+     if(tab===3){
+       const short=points.filter((r,j)=>j===0||r[i]!==points[j-1][i]||j===points.length-1)
+       for(const r of short.slice(-12).reverse()){
+         const line=el(parent,'div','line')
+         el(line,'small','',time(r[0]));el(line,'small','', '已用 '+ +(100-r[i]).toFixed(2)+'% · 剩余 '+r[i]+'%')
+       }
+     }else for(const [day,v] of [...byDay].slice(-7).reverse()){
+       const line=el(parent,'div','line')
+       el(line,'small','',day.slice(5)+' · 5 小时额度')
+       el(line,'small','',v.n?'下降 '+ +v.delta.toFixed(2)+' 个百分点':'仅有单次或不连续的读数')
+     }
+   }
+ }
+ el(parent,'small','note','按本机侧栏读数统计。跨日、间隔超过 15 分钟或额度回升时不计差值。其他设备和切换账号会影响结果，不能据此换算 Token。')
+}
+ let liveBlock,liveFirst,quotaGrid,quotaKey
+ function syncQuota(){
+ if(!d.open||!quotaGrid||!data)return
+ const rows=readQuota?readQuota():[]
+ const key=JSON.stringify(rows)+'|'+(historyRows().at(-1)?.[0]||0)+'|'+Math.floor(Date.now()/60000)
+ if(key===quotaKey)return
+ quotaKey=key
+ if(liveBlock){liveBlock.replaceChildren();usageOverview(liveBlock,liveFirst)}
+ quotaGrid.replaceChildren()
+ for(const [i,q] of rows.entries()){
+   const color=i?'sky':'ac',item=el(quotaGrid,'article'),r=el(item,'div','line')
+   el(r,'b','',q.name+'额度')
+   el(r,'b',i?'s':'a',q.left==null?'—':'剩余 '+q.left+'%')
+   bar(item,[[q.left??0,color]])
+   el(item,'small','',q.left==null?q.source:q.source+' · 已用 '+ +(100-q.left).toFixed(2)+'%')
+   if(!q.official&&q.api)el(item,'small','note','官方接口 · '+q.api)
+   el(item,'small','note','下次重置　'+(q.reset?date(q.reset).slice(5)+' '+time(q.reset)+(q.official?'（官方）':q.localTime?'（快照）':q.estimated?'（约）':q.popup?'（原生）':''):(i?'悬停原生「每周限额」':'悬停原生「5 小时用量上限」')))
+ }
+}
+ function render(){
+   liveBlock=null;main.replaceChildren()
+   stamp.textContent="剩余额度与侧栏同步　·　"+(data.failed?"本机日志不可用":"本机统计刷新于 "+time(data.at))
+   quotaGrid=el(main,"div","limits");quotaKey=null;syncQuota()
    const nav=el(main,'nav'),tabs=el(nav,'div','pair'),ranges=el(nav,'div','pair')
    for(const [i,label] of ['概览','模型','单轮消耗','5 小时趋势',readIntervals().active?'生图记录中':'Chat 生图'].entries())btn(tabs,label,()=>{tab=i;render()}).setAttribute('aria-pressed',tab===i)
    if(tab!==3)for(const [n,label] of [[0,'全部'],[30,'30 天'],[7,'7 天'],[1,'今天']])btn(ranges,label,()=>{range=n;render()}).setAttribute('aria-pressed',range===n)
@@ -346,20 +411,27 @@
    }
    const sorted=[...models].sort((a,b)=>b[1].n-a[1].n)
    const total=sum[0]+sum[2]
+   const lastLog=data.recent.find(r=>!r.review)?.t
+   const oldLog=!lastLog||date(lastLog)<date(Date.now())||data.activity?.t>lastLog+60000
+   if(tab===0)activity(main,first)
+   if(tab===0||tab===3){liveBlock=el(main,'article','spot');liveFirst=tab===3?'':first;usageOverview(liveBlock,liveFirst)}
+   if((tab===1||tab===2)&&oldLog)el(main,'small','note',lastLog?'仅有截至 '+date(lastLog)+' 的本机明细，后续 Token 未记录。':'暂无逐轮 Token 明细。')
    if(tab===4)chatPage(main,first)
    else if(data.failed)el(main,'small','warn','本机日志不可用，请刷新。')
-   else if(tab===3)trend(main)
-   else if(!list.length)el(main,'p','dim',data.failed?'本机日志不可用，请刷新。':'这段时间没有本机记录。')
+   else if(tab===3){if(data.windows?.length){const past=el(main,'details','taskdetail');el(past,'summary','','查看历史日志中的 5 小时窗口');past.open=historicalOpen;past.ontoggle=()=>{historicalOpen=past.open};trend(past)}return}
+   else if(!list.length){el(main,'p','dim','这段时间未记录 Token 明细。');return}
    else if(!tab){
-     lastTurn(main,first)
-     const cards=el(main,'div','cards')
-     for(const [name,value] of [['会话数',new Set(list.filter(g=>!g.review).map(g=>g.sid)).size],['对话轮次',list.reduce((a,g)=>a+g.messages,0)],['本机 Token 合计',fmt(total)],['活跃天数',days.size],['缓存命中率',pct(sum[1],sum[0])],['常用模型',sorted[0]?.[0]||'—']]){
+     const parent=oldLog?el(main,'details','taskdetail'):main
+     if(oldLog)el(parent,'summary','','查看历史 Token 分析 · '+list.map(x=>x.day).sort().at(-1))
+     lastTurn(parent,first)
+     const cards=el(parent,'div','cards')
+     for(const [name,value] of [['日志会话数',new Set(list.filter(g=>!g.review).map(g=>g.sid)).size],['日志轮次',list.reduce((a,g)=>a+g.messages,0)],['本机 Token 合计',fmt(total)],['活跃天数',days.size],['缓存命中率',pct(sum[1],sum[0])],['常用模型',sorted[0]?.[0]||'—']]){
        const c=el(cards,'article');el(c,'small','',name);el(c,'b','value'+(name==='常用模型'?' model':''),String(value))
        c.title=name==='本机 Token 合计'?num(total):name==='缓存命中率'?'缓存输入 ÷ 全部输入':String(value)
      }
-     const line=el(main,'div','line');el(line,'h3','','Token 构成');el(line,'small','',num(total)+' Token')
-     breakdown(main,sum)
-     const block=el(main,'div','block'),h=el(block,'div','line')
+     const line=el(parent,'div','line');el(line,'h3','','Token 构成');el(line,'small','',num(total)+' Token')
+     breakdown(parent,sum)
+     const block=el(parent,'div','block'),h=el(block,'div','line')
      const count=range||182
      el(h,'h3','',range===1?'今日用量':'每日用量 · 近 '+count+' 天')
      const detail=el(h,'small')
@@ -369,7 +441,7 @@
      map.style.gridTemplateRows='repeat('+count/cols+',auto)'
      const peak=Math.max(1,...days.values())
      for(let i=count-1;i>=0;i--){
-       const day=relative(i),v=days.get(day)||0,desc=day+'　'+num(v)+' Token'
+       const day=relative(i),v=days.get(day)||0,desc=day+'　'+(days.has(day)?num(v)+' Token':'未记录')
        const select=()=>detail.textContent=desc
        const c=btn(map,'',select,'tile');c.title=desc;c.setAttribute('aria-label',desc);c.onmouseenter=c.onfocus=select
        if(v)c.style.background='color-mix(in srgb,var(--ac) '+Math.round(22+78*Math.sqrt(v/peak))+'%,var(--track))'
@@ -410,6 +482,7 @@
      }
 
    }
+   if(data.failed||(!tab&&oldLog))return
    const ft=el(main,'footer')
    if(tab===0&&sum[2])el(ft,'span','','趣味换算 · 按每页 500 Token，输出约有 '+num(Math.round(sum[2]/500))+' 页。')
    el(ft,'span','','含本机归档与自动审核。服务端未提供逐模型扣减明细，Token 占比与估算额度分别统计。')
@@ -419,11 +492,12 @@
  async function refresh(){
    if(isDisposed())return
    if(busy)return
+   if(!quotaGrid){quotaGrid=el(main,'div','limits');data={at:Date.now(),recent:[],limits:[],rows:[]}}syncQuota()
    busy=reload.disabled=true;stamp.textContent='正在汇总本机记录…'
-   try{const v=await load();if(isDisposed())return;if(!v||v.failed){if(tab!==4)throw Error();data={at:Date.now(),recent:[],limits:[],rows:[],failed:true}}else data=v;render()}
-   catch{stamp.textContent='未能读取用量，请稍后刷新'}
+   try{const v=await load();if(isDisposed())return;if(!v||v.failed){data={at:Date.now(),recent:[],limits:[],rows:[],failed:true}}else data=v;render()}
+   catch{data={at:Date.now(),recent:[],limits:[],rows:[],failed:true};render()}
    finally{busy=reload.disabled=false}
  }
  d.onclick=e=>{if(e.target===d){const r=d.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close()}}
- return {visible:()=>d.open,open(day=false,focusTab){if(focusTab==='chat'){tab=4;range=0}if(focusTab==='recent'){tab=2;taskKind='main';range=0}d.classList.toggle('day',day);if(!d.open)d.showModal();refresh()},remove(){d.close();host.remove()}}
+ return {syncQuota,visible:()=>d.open,open(day=false,focusTab){if(focusTab==='chat'){tab=4;range=0}if(focusTab==='recent'){tab=2;taskKind='main';range=0}d.classList.toggle('day',day);if(!d.open)d.showModal();refresh()},remove(){d.close();host.remove()}}
 })

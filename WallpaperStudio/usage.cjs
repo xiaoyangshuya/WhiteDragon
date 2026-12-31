@@ -101,6 +101,40 @@ function attribute(reset,points,calls,tasks,errors){
  return {reset,points,changes,correction}
 }
 
+function catalog(home){
+ const src=path.join(home,'sqlite','codex.db')
+ if(!fs.existsSync(src))return null
+ function query(file){
+   const db=new (require('node:sqlite').DatabaseSync)(file,{readOnly:true})
+   try{
+     const where=" FROM local_thread_catalog WHERE source_kind='chatgpt' AND missing_candidate=0"
+     const meta=db.prepare('SELECT count(DISTINCT host_id) hosts,count(*) n'+where).get()
+     if(meta.hosts!==1)return null
+     const row=db.prepare('SELECT substr(display_title,1,96) title, max(source_updated_at,coalesce(source_recency_at,0)) t'+where+' ORDER BY t DESC LIMIT 1').get()
+     const t=Math.round(row?.t*1000)
+     if(!(t>0&&t<=Date.now()+60000))return null
+     return {title:row.title||'未命名会话',t,count:meta.n}
+   }finally{db.close()}
+ }
+ try{return query(src)}catch(err){
+   if(err.errcode!==14&&err.errcode!==8)return null
+ }
+ // Sandbox may lack permission to open SQLite shared memory. Use a short-lived read-only snapshot.
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'wd-catalog-')),dst=path.join(dir,'catalog.db')
+ try{
+   const stamp=()=>['','-wal'].map(s=>{const f=fs.statSync(src+s,{throwIfNoEntry:false});return f?f.size+':'+f.mtimeMs:'-'}).join('/')
+   const before=stamp()
+   for(const s of ['','-wal'])if(fs.existsSync(src+s)){
+     if(fs.statSync(src+s).size>32*1024*1024)return null
+     fs.copyFileSync(src+s,dst+s,fs.constants.COPYFILE_EXCL)
+   }
+   if(before===stamp())return query(dst)
+ }finally{
+   for(const s of ['','-wal','-shm'])fs.rmSync(dst+s,{force:true})
+   fs.rmdirSync(dir)
+ }
+ return null
+}
 function collect(home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex')){
  const found=new Set(),entries=[]
  let errors=0
@@ -242,7 +276,8 @@ function collect(home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex')){
  const labels={}
  for(const w of windows)for(const row of w.changes)if(row.task&&!labels[row.task])labels[row.task]=true
  for(const r of recent.values())if(r.task&&labels[r.task])labels[r.task]={thread:r.thread,round:r.round}
- return {quality,labels,cost:[...summary.values()],hours:[...hours.values()],windows,latest,rows:[...groups.values()],limits:[...limits.values()],recent:entriesShown,at:Date.now(),errors}
+ let activity=null;try{activity=catalog(home)}catch{}
+ return {activity,quality,labels,cost:[...summary.values()],hours:[...hours.values()],windows,latest,rows:[...groups.values()],limits:[...limits.values()],recent:entriesShown,at:Date.now(),errors}
 }
 if(parentPort)parentPort.on('message',()=>{try{parentPort.postMessage(collect())}catch{parentPort.postMessage({failed:true})}})
 module.exports={collect,attribute}

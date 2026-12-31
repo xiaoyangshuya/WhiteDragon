@@ -54,3 +54,7 @@
 !/SOURCES.md
 !/desktop-test/Restore.ps1
 !/tests/release-assets.json
+
+!/Launcher.cs
+!/OPTIMIZATIONS.md
+!/tests/quota-*.cjs

@@ -24,5 +24,71 @@
   }
   return rows
  }
- return {parse,collect,snapshots}
+ function relativeReset(part,now,minutes){
+ const after=part.match(/(?:(\d+)\s*(?:小时|钟头)\s*)?(?:(\d+)\s*分(?:钟)?\s*)?后(?:自动)?(?:重置|恢复)/)
+ const before=part.match(/(?:resets?\s+in|距离重置还有|重置倒计时)\s*(?:(\d+)\s*(?:hours?|hrs?|h\b|小时)\s*)?(?:(\d+)\s*(?:minutes?|mins?|m\b|分钟))?/)
+ const m=after||before
+ if(!m)return null
+ const delay=Number(m[1]||0)*60+Number(m[2]||0)
+ if(delay>0&&delay<=minutes)return Math.floor(now/60000)*60000+delay*60000
+ return null
+}
+function details(strings,items,now){
+ const live=collect(strings),local=snapshots(items,now)
+ const rows=live.length?live:local
+ return names.map((name,i)=>{
+   const left=rows.find(r=>r[0]===name)?.[1]??null,minutes=i?10080:300
+   const snap=items.find(x=>x.minutes===minutes)
+   const fresh=local.some(r=>r[0]===name&&r[1]===left)
+   const times=new Set(),approx=new Set()
+   if(live.length&&left!=null)for(const raw of strings){
+     const s=String(raw).normalize('NFKC').toLowerCase()
+     const labels=parse(s)
+     if(!labels.some(r=>r[0]===name&&r[1]===left))continue
+     const starts=[...s.matchAll(/(?<![\d.])5[\s-]*(?:hours?\b|hrs?\b|h\b|小时)|weekly\b|per week\b|每周|本周|周用量|周额度|一周|每星期|周限额/g)]
+     const n=labels.findIndex(r=>r[0]===name)
+     if(labels.length>1&&starts[0].index>s.indexOf('%'))continue
+     const part=labels.length===1?s:s.slice(starts[n].index,starts[n+1]?.index)
+     const rel=relativeReset(part.replace(/^(?:5\s*(?:小时|hours?|h))\s*/,'').trim(),now,minutes)
+     if(rel){approx.add(rel);continue}
+     if(/更新于|最后更新|updated|snapshot|快照|倒计时|resets? in|时区/.test(part))continue
+     const clocks=[...part.matchAll(/(?:^|[^\d:])([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?\s*(am|pm)?/g)]
+     if(clocks.length!==1||/\b(?:utc|gmt|pst|pdt|est|edt)\b|后天|昨天|yesterday/.test(part))continue
+     const [,h,m,sec,ap]=clocks[0]
+     const half=ap||(/下午|晚上/.test(part)?'pm':/上午|凌晨/.test(part)?'am':'')
+     const dt=new Date(now),day=part.match(/(?:(20\d\d)[年./-])?(\d{1,2})[月./-](\d{1,2})日?/)
+     dt.setHours(half?(+h%12)+(half==='pm'?12:0):+h,+m,+(sec||0),0)
+     if(day){
+       const [,y,month,d]=day
+       dt.setFullYear(y?+y:dt.getFullYear(),+month-1,+d)
+       if(!y&&dt<now&&+month===1&&new Date(now).getMonth()===11)dt.setFullYear(dt.getFullYear()+1)
+       if(dt.getMonth()!==+month-1||dt.getDate()!==+d)continue
+     }else if(/明天|明日|tomorrow/.test(part))dt.setDate(dt.getDate()+1)
+     else if(!/今天|今日|today/.test(part)){
+       if(i)continue
+       if(dt<=now)dt.setDate(dt.getDate()+1)
+     }
+     if(+dt>now&&+dt-now<=minutes*60000)times.add(+dt)
+   }
+   const estimated=!times.size&&approx.size===1
+   const reset=estimated?[...approx][0]:times.size===1?[...times][0]:fresh&&snap.reset*1000-now<=minutes*60000?snap.reset*1000:null
+   return {name,left,reset,estimated,source:left==null?'暂无有效读数':live.length?'客户端':'本机快照',localTime:!!reset&&!times.size&&!estimated}
+ })
+}
+ function nativeHour(raw,now){
+ let s=String(raw).normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim()
+ if(s.length>650||/上次重置|last reset|历史记录/.test(s))return null
+ const match=/(?<![\d.])5[\s-]*(?:小时|hours?\b|hrs?\b|h\b)/.exec(s)
+ if(!match)return null
+ s=s.slice(match.index+match[0].length).split(/每周|周额度|本周|周限额|每星期|weekly|7\s*天|per week/)[0]
+ if(s.length>160||!/(重置|恢复|刷新|重设|resets?\b|renews?\b|%)/.test(s))return null
+ if(/更新于|重置次数|updated|快照|倒计时\s*\d+:\d+/.test(s))return null
+ const pct=[...s.matchAll(/(\d+(?:\.\d+)?)\s*%/g)]
+ if(pct.length>1||+pct[0]?.[1]>100)return null
+ const left=pct.length&&/剩余|还剩|remaining|left/.test(s)?+pct[0][1]:null
+ s=s.replace(/\d+(?:\.\d+)?\s*%/g,' ').replace(/(\d+)\s*时\s*(\d{1,2})\s*分(?!钟?后)/g,'$1:$2').replace(/renews?/,'resets')
+ const q=details(['5 小时 剩余 50% '+s],[],now)[0]
+ return q.reset?{reset:q.reset,estimated:q.estimated,left}:null
+}
+ return {parse,collect,snapshots,details,nativeHour}
 })()
