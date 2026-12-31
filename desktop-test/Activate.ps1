@@ -1,4 +1,4 @@
-param([switch]$SelfTest)
+param([switch]$SelfTest,[switch]$Fast)
 $ErrorActionPreference='Stop'
 function Get-LaunchResult([string]$LogText){
  # Only inspect host records appended during this launch.
@@ -33,11 +33,13 @@ try{
  if(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue | Where-Object {$_.Path -like '*\OpenAI.Codex_*\app\ChatGPT.exe'}){
   Write-LaunchLog 'ChatGPT is already running. Quit from the tray first.';exit 4
  }
+ if(!$Fast){
  & '..\WallpaperStudio\Launch.cmd' --background
  if($LASTEXITCODE){throw 'Wallpaper Studio launch failed'}
+ }
  Write-LaunchLog 'Requesting Windows package activation'
  $log=Join-Path $PSScriptRoot 'status.log'
- $start=(Get-Item -LiteralPath $log).Length
+ $start=if(Test-Path -LiteralPath $log){(Get-Item -LiteralPath $log).Length}else{0}
  Invoke-CommandInDesktopPackage -PackageFamilyName 'OpenAI.Codex_2p2nqsd0c76g0' -AppId App -Command (Join-Path $PSScriptRoot 'DragonStudio.exe') -Args 'desktop' -ErrorAction Stop
  $clock=[Diagnostics.Stopwatch]::StartNew()
  while($clock.Elapsed.TotalSeconds -lt 35){

@@ -2,13 +2,13 @@
 $ErrorActionPreference='Stop'
 function New-WhiteDragonShortcut($dest,$entry,$link){
 $ws=New-Object -ComObject WScript.Shell
-$tempLink=Join-Path $dest 'ChatGPT - White Dragon 0.9.1-rc5.lnk'
+$tempLink=Join-Path $dest 'ChatGPT - White Dragon 0.9.1-rc5-A1.lnk'
 $s=$ws.CreateShortcut($tempLink)
 $s.TargetPath=$entry
 $s.WorkingDirectory=$dest
-$s.WindowStyle=7
+$s.WindowStyle=1
 $s.Description='ChatGPT with White Dragon'
-$s.IconLocation="$env:SystemRoot\System32\shell32.dll,14"
+$s.IconLocation="$entry,0"
 try {
  $app=Get-Process ChatGPT -ErrorAction Stop | Where-Object Path -like '*\OpenAI.Codex_*\app\ChatGPT.exe' | Select-Object -First 1
  if($app.Path){$s.IconLocation="$($app.Path),0"}
@@ -23,7 +23,7 @@ if($ws.CreateShortcut($link).TargetPath -ne $entry){throw 'Start Menu verificati
 }
 
 . (Join-Path $PSScriptRoot 'ReleaseFiles.ps1')
-$dest=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Codex\WhiteDragon\0.9.1-rc5'
+$dest=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Codex\WhiteDragon\0.9.1-rc5-A1'
 if($PortablePath){$dest=[IO.Path]::GetFullPath($PortablePath)}
 foreach($file in $files){
  $src=Join-Path $PSScriptRoot $file
@@ -36,7 +36,7 @@ if($CheckOnly){
  Write-Host "Verified $($files.Count) release files present and Node.js version. No installation performed."
  return
 }
-$entry=Join-Path $dest '00-Start-All.cmd'
+$entry=Join-Path $dest 'WhiteDragon.exe'
 if($PSScriptRoot -ne $dest){
  foreach($file in $files){
   $src=Join-Path $PSScriptRoot $file
@@ -54,6 +54,6 @@ foreach($file in $files){
 }
 Write-Host "Installed files: $dest"
 if($PortablePath){return}
-$link=Join-Path ([Environment]::GetFolderPath('Programs')) 'ChatGPT - White Dragon 0.9.1-rc5.lnk'
+$link=Join-Path ([Environment]::GetFolderPath('Programs')) 'ChatGPT - White Dragon 0.9.1-rc5-A1.lnk'
 New-WhiteDragonShortcut $dest $entry $link
-Write-Host 'Start Menu ready: ChatGPT - White Dragon 0.9.1-rc5. Quit ChatGPT from the tray before launching.'
+Write-Host 'Start Menu ready: ChatGPT - White Dragon 0.9.1-rc5-A1. Quit ChatGPT from the tray before launching.'

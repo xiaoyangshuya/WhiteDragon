@@ -1,0 +1,17 @@
+const fs=require('fs'),assert=require('node:assert/strict')
+const {normalize}=require('../WallpaperStudio/official-quota.cjs')
+const text=fs.readFileSync('desktop-test/theme.js','utf8')
+const merge=eval('('+text.slice(text.indexOf('function mergeOfficial('),text.indexOf('let apiQuota='))+')')
+const now=Date.now(),sec=Math.floor(now/1000)
+const result={rateLimitsByLimitId:{codex:{limitId:'codex',primary:{windowDurationMins:300,usedPercent:16,resetsAt:sec+15000},secondary:{windowDurationMins:10080,usedPercent:29,resetsAt:sec+360000}}}}
+const api={status:'ok',rows:normalize(result,now)}
+const make=()=>[84,71].map(left=>({left,source:'客户端',reset:123,estimated:true}))
+assert.equal(api.rows.length,2)
+const [a,b]=merge(make(),api,now)
+assert(a.official&&b.official&&!a.estimated&&a.reset===(sec+15000)*1000&&b.reset===(sec+360000)*1000)
+for(const status of ['login','access','timeout'])assert.equal(merge(make(),{status,rows:[]},now)[0].reset,123)
+const diff=make();diff[0].left=67;assert(!merge(diff,api,now)[0].official)
+assert(!merge(make(),api,now+331000)[0].official)
+assert.equal(normalize(result,now+400000000).length,0)
+assert.equal(normalize({rateLimits:{...result.rateLimitsByLimitId.codex,limitId:'other'}},now).length,0)
+console.log('PASS official schema, 5h/weekly matching, mismatch, fallback, stale and expired values')

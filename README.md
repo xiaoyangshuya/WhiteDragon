@@ -1,5 +1,7 @@
 # WhiteDragon · 白龙
 
+> **社区优化版 A1**　解压至新的可写目录，完全退出 ChatGPT 后双击 **WhiteDragon.exe**。启动、额度、隐私和验证说明见 [OPTIMIZATIONS.md](OPTIMIZATIONS.md)。下文保留上游 RC5 使用说明，旧 CMD 入口仅用于兼容排错。
+
 Windows x64 桌面主题扩展，适用于兼容的 ChatGPT / Codex 商店版客户端。独立社区项目，与 OpenAI、Steam 和 Wallpaper Engine 没有官方关联。
 
 ![白龙夜间壁纸](assets/night.png)
