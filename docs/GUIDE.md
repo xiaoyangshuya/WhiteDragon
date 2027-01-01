@@ -1,4 +1,4 @@
-# 白龙 0.9.1-rc5 使用与排障
+# 白龙 0.9.2-rc5 使用与排障
 
 [首页](../README.md) · [来源清单](../SOURCES.md) · [第三方说明](../THIRD_PARTY_NOTICES.md)
 
@@ -11,7 +11,7 @@
 
 ```powershell
 node --version
-Get-FileHash .\WhiteDragon-0.9.1-rc5-win-x64.zip -Algorithm SHA256
+Get-FileHash .\WhiteDragon-0.9.2-rc5-win-x64.zip -Algorithm SHA256
 ```
 
 3. 完整解压至可写文件夹，确认 WhiteDragon 下有 desktop-test/DragonStudio.exe。保存工作，从系统托盘退出已有客户端和旧管理器。只关窗口可能仍在运行。
@@ -19,13 +19,13 @@ Get-FileHash .\WhiteDragon-0.9.1-rc5-win-x64.zip -Algorithm SHA256
 
 |方式|操作|
 |---|---|
-|便携|双击解压目录内的 00-Start-All.cmd，使用期间保留该目录。|
-|当前用户安装|双击 Install.cmd，再从开始菜单打开 ChatGPT - White Dragon 0.9.1-rc5。安装器不自动启动，也不替换商店图标。|
-|从旧版迁移|退出旧版本后单独启用 0.9.1-rc5。个人媒体和选中记录不自动迁移，部分本地偏好共享。|
+|便携|双击解压目录内的 WhiteDragon.exe（静默启动）或 00-Start-All.cmd，使用期间保留该目录。|
+|当前用户安装|双击 Install.cmd，再从开始菜单打开 ChatGPT - White Dragon 0.9.2-rc5。安装器不自动启动，也不替换商店图标。|
+|从旧版迁移|退出旧版本后单独启用 0.9.2-rc5。个人媒体和选中记录不自动迁移，部分本地偏好共享。|
 
-安装位置为当前用户「文档」下的 Codex\WhiteDragon\0.9.1-rc5。以下操作在实际启动的那份目录执行。安装器遇到内容不同的同名文件会停止。请先退出、备份个人素材并将旧目录改名，再安装。若开始菜单写入失败，检查是否已复制成功，也可直接便携启动。
+安装位置为当前用户「文档」下的 Codex\WhiteDragon\0.9.2-rc5。以下操作在实际启动的那份目录执行。安装器遇到内容不同的同名文件会停止。请先退出、备份个人素材并将旧目录改名，再安装。若开始菜单写入失败，检查是否已复制成功，也可直接便携启动。
 
-安装前可运行 `Install.cmd check` 核对文件和 Node.js，检查不会创建快捷方式。便携安装可在 PowerShell 使用 `.\Install.ps1 -PortablePath 'D:\WhiteDragon-0.9.1-rc5'`。遇到内容冲突请另选空目录。
+安装前可运行 `Install.cmd check` 核对文件和 Node.js，检查不会创建快捷方式。便携安装可在 PowerShell 使用 `.\Install.ps1 -PortablePath 'D:\WhiteDragon-0.9.2-rc5'`。遇到内容冲突请另选空目录。
 
 ## 用好白龙
 

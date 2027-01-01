@@ -575,21 +575,22 @@ static Stopwatch meter=Stopwatch.StartNew();
  static int Main(string[] args){
   try{
    checkOnly=args.Length==1&&(args[0]=="check"||args[0]=="probe");
-   Log("White Dragon 0.9.1-rc5; mode="+(checkOnly?"check":"desktop")+" argc="+args.Length);
+   Log("White Dragon 0.9.2-rc5; mode="+(checkOnly?"check":"desktop")+" argc="+args.Length);
    if(!checkOnly&&args.Length!=1){Log("Invalid argument count");return 2;}
    if(!checkOnly&&args[0]!="desktop"){Log("Unexpected startup parameter");return 2;}
    string exe=Installed();
    Log("Package: "+new DirectoryInfo(Path.GetDirectoryName(exe)).Parent.Name);
-   string script=Bundle();
-   if(checkOnly){Log("OK: theme modules and 15 images loaded.");return 0;}
+   var prepare=Task.Factory.StartNew(()=>Bundle());
+   if(checkOnly){prepare.Wait();Log("OK: theme modules and 15 images loaded.");return 0;}
    if(args.Length!=1)return 2;
-   Log("Assets ready");
    if(!exe.StartsWith(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"WindowsApps","OpenAI.Codex_"),StringComparison.OrdinalIgnoreCase)||!exe.EndsWith(@"__2p2nqsd0c76g0\app\ChatGPT.exe",StringComparison.OrdinalIgnoreCase)||!File.Exists(exe)){Log("Package path check failed");return 3;}
    if(Process.GetProcessesByName("ChatGPT").Any(p=>{try{return p.MainModule.FileName.Equals(exe,StringComparison.OrdinalIgnoreCase);}catch{return false;}})){Log("Already running. Exit ChatGPT from the tray first.");return 4;}
    string stop=Path.Combine(root,"stop.flag");
    if(File.Exists(stop))File.Delete(stop);
    Log("Starting ChatGPT from package");using(Process proc=Start(exe)){
     Log("Started PID="+proc.Id+"; waiting for pipe");
+    string script=prepare.Result;Log("Assets ready");
+    var initial=Stopwatch.StartNew();bool warned=false;
     var applied=new HashSet<string>();bool off=false,restoreConfirmed=false;
     string studio=Path.Combine(root,"..","WallpaperStudio");
     string heartbeat=Path.Combine(studio,"heartbeat");
@@ -661,8 +662,8 @@ static Stopwatch meter=Stopwatch.StartNew();
      }
      string summary="pages="+windows+" local="+local+" active="+active+" "+lastState+" media="+(report.StartsWith("progress:")?"transfer":report);
      if(summary!=prev){Log(summary);prev=summary;}
-     if(++rounds==12&&active==0&&!off)Log("No matching shell yet. Check desktop version.");
-     Thread.Sleep(changed?1:report=="scene:playing"?1:report.StartsWith("progress:")?5:report=="buffering"?40:menu?130:report=="scene:busy"?55:report=="scene:starting"?25:report=="scene:paused"?850:report=="loading"?120:active>0&&!off?850:1250);
+     rounds++;if(active>0)initial.Stop();if(!warned&&initial.IsRunning&&initial.ElapsedMilliseconds>=15000&&!off){warned=true;Log("No matching shell yet. Check desktop version.");}
+     Thread.Sleep(changed?1:report=="scene:playing"?1:report.StartsWith("progress:")?5:report=="buffering"?40:menu?130:report=="scene:busy"?55:report=="scene:starting"?25:report=="scene:paused"?850:report=="loading"?120:active>0&&!off?850:!off&&initial.IsRunning&&initial.ElapsedMilliseconds<15000?180:1250);
     }
    }
    Log("Desktop exited.");return 0;

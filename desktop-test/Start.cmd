@@ -8,7 +8,7 @@ if errorlevel 1 (
  goto failure
 )
 echo [%time%] START v2>>"status.log"
-echo [1/3] White Dragon 0.9.1-rc5
+echo [1/3] White Dragon 0.9.2-rc5
 echo Log: "%CD%\status.log"
 if not exist "DragonStudio.exe" goto missing
 "DragonStudio.exe" check >>"check-console.log" 2>&1
