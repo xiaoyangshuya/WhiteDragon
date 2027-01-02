@@ -1,16 +1,16 @@
 @echo off
 setlocal
 cd /d "%~dp0" || exit /b 1
-set "SHELL_EXE=powershell.exe"
-where.exe pwsh.exe >nul 2>&1 && set "SHELL_EXE=pwsh.exe"
-if /i "%~1"=="check" (
-  "%SHELL_EXE%" -NoProfile -File ".\Install.ps1" -CheckOnly
-) else (
-  "%SHELL_EXE%" -NoProfile -File ".\Install.ps1"
+if not exist "WhiteDragon.exe" (
+  echo [WhiteDragon] Missing WhiteDragon.exe. Extract the full release ZIP first.
+  if /i not "%~1"=="check" pause
+  exit /b 2
 )
-if errorlevel 1 (
- echo Installation incomplete. Check the message above.
- if /i not "%~1"=="check" pause
- exit /b 1
-)
-if /i not "%~1"=="check" pause
+if /i "%~1"=="check" goto check
+"%~dp0WhiteDragon.exe" install %*
+set "result=%errorlevel%"
+pause
+exit /b %result%
+:check
+"%~dp0WhiteDragon.exe" install --check
+exit /b %errorlevel%

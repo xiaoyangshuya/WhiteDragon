@@ -1,4 +1,4 @@
-(function createUsage(load,{readIntervals,markChat,visibleRemaining,chatDelta,isDisposed}){
+(function createUsage(load,{historyRows=()=>[],readQuota,showNative,readIntervals,markChat,visibleRemaining,chatDelta,isDisposed}){
  const host=document.createElement('div'),root=host.attachShadow({mode:'closed'})
  document.body.append(host)
  function el(p,tag,cls='',text=''){
@@ -58,10 +58,11 @@
  const head=el(d,'header'),title=el(head,'div')
  el(title,'h2','','额度与用量')
  const stamp=el(title,'small'),actions=el(head,'div','row')
+ if(showNative)btn(actions,'查看原生额度',()=>{d.close();showNative()})
  const reload=btn(actions,'刷新',()=>refresh())
  const close=btn(actions,'×',()=>d.close(),'x');close.setAttribute('aria-label','关闭用量面板')
  const main=el(d,'div')
- let period=0,data,tab=0,range=0,busy=false
+ let period=0,data,tab=0,range=0,busy=false,historicalOpen=false,liveBlock=null,liveFirst='',quotaGrid=null,quotaKey=''
  const num=n=>n.toLocaleString('en-US'),fmt=n=>n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e4?(n/1e3).toFixed(1)+'K':num(n)
  const pct=(n,z)=>z?(100*n/z).toFixed(1)+'%':'—'
  const date=t=>new Date(t).toLocaleDateString('sv-SE'),time=t=>new Date(t).toTimeString().slice(0,5)
@@ -207,19 +208,61 @@
    historyPlot(parent,first)
  }
 
+ function buildTrendPeriods(){
+   const now=Date.now(),base=(data.windows||[]).map(w=>({...w,points:w.points.slice(),changes:(w.changes||[]).slice()}))
+   const liveArr=typeof readQuota==='function'?readQuota():[]
+   const liveHour=liveArr&&liveArr[0]?liveArr[0]:null
+   const obs=historyRows().filter(r=>r[0]>=now-18000000&&r[0]<=now&&r[1]!=null).map(r=>[r[0],+(100-r[1]).toFixed(2)])
+   if(liveHour&&liveHour.left!=null){
+     const curUsed=+(100-liveHour.left).toFixed(2)
+     if(!obs.length||obs.at(-1)[1]!==curUsed)obs.push([now,curUsed])
+   }
+   if(!obs.length)return base
+   if(base.length&&base[0].reset>now){
+     const lastT=base[0].points.length?base[0].points.at(-1)[0]:0
+     const extra=obs.filter(pt=>pt[0]>lastT)
+     if(extra.length){
+       base[0].points=base[0].points.concat(extra)
+       base[0].mergedLive=true
+     }
+     return base
+   }
+   const hasReset=!!(liveHour&&liveHour.reset&&liveHour.reset>now)
+   const changes=[]
+   for(let j=1;j<obs.length;j++){
+     const [from,prevUsed]=obs[j-1],[to,curUsed]=obs[j]
+     if(to<=from||to-from>900000||curUsed<=prevUsed||date(from)!==date(to))continue
+     const delta=+(curUsed-prevUsed).toFixed(2)
+     const matched=matchCodexTurns(from,to)
+     changes.push({from,to,delta,reason:matched.count?'同期有 Codex 日志（捕获 '+fmt(matched.tokens)+' Token）':'无 Codex 日志（可能为 Chat 或其他端消耗）'})
+   }
+   base.unshift({
+     reset:hasReset?liveHour.reset:now,
+     hasReset,
+     live:true,
+     points:obs,
+     changes,
+     correction:false
+   })
+   return base
+ }
  function trend(p){
-   const periods=data.windows||[]
+   const periods=buildTrendPeriods()
    if(!periods.length){el(p,'p','dim','暂无五小时额度快照');return}
    period=Math.min(period,periods.length-1)
-   const {reset,points}=periods[period],first=reset-18000000
+   const cur=periods[period]
+   const {reset,points}=cur,first=reset-18000000
    const end=points[points.length-1],start=points[0]
    const h=el(p,'div','line block')
-   el(h,'h3','','5 小时额度 · 已用比例')
+   el(h,'h3','','5 小时额度 · 已用比例'+(cur.live?'（本期 · 进行中）':cur.mergedLive?'（含前端观测）':''))
    const nav=el(h,'div','pair')
    btn(nav,'上一期',()=>{period++;render()}).disabled=period===periods.length-1
    btn(nav,'下一期',()=>{period--;render()}).disabled=period===0
    const inf=el(p,'div','line')
-   el(inf,'small','',date(first).slice(5)+' '+time(first)+' – '+date(reset).slice(5)+' '+time(reset)+' 重置')
+   const spanText=cur.live&&!cur.hasReset
+     ?'最近 5 小时 · 进行中（悬停原生额度可同步重置时刻）'
+     :date(first).slice(5)+' '+time(first)+' – '+date(reset).slice(5)+' '+time(reset)+' 重置'
+   el(inf,'small','',spanText)
    el(inf,'b','a','已记录 '+start[1]+'% → '+end[1]+'%')
    const box=el(p,'div','graph')
    const svg=(tag,props,parent=box)=>{
@@ -237,18 +280,20 @@
      const t=first+3600000*i
      svg('text',{x:x(t),y:156,'text-anchor':'middle'},chart).textContent=time(t)
    }
-   const path=points.map(([t,v],i)=>i?'H'+x(t)+'V'+y(v):'M'+x(t)+' '+y(v)).join(' ')
-   svg('path',{d:path+'V134H'+x(start[0])+'Z',fill:'var(--fill)'},chart)
-   svg('path',{d:path,fill:'none',stroke:'var(--ac)','stroke-width':2.5,'stroke-linejoin':'round'},chart)
+   if(points.length>1){
+     const path=points.map(([t,v],i)=>i?'H'+x(t)+'V'+y(v):'M'+x(t)+' '+y(v)).join(' ')
+     svg('path',{d:path+'V134H'+x(start[0])+'Z',fill:'var(--fill)'},chart)
+     svg('path',{d:path,fill:'none',stroke:'var(--ac)','stroke-width':2.5,'stroke-linejoin':'round'},chart)
+   }
    const marker=svg('circle',{r:4.5,fill:'var(--sky)',stroke:'var(--bg)','stroke-width':2},chart)
    const info=el(p,'div','line'),readout=el(info,'b','s')
-   el(info,'small','',points.length+' 个快照 · 空白区无数据')
+   el(info,'small','',points.length+(cur.live?' 个前端观测点':' 个快照')+' · 空白区无数据')
    let selected=points.length-1
    function pick(i){
      selected=i
      const [t,v]=points[i]
      marker.setAttribute('cx',x(t));marker.setAttribute('cy',y(v))
-     readout.textContent=time(t)+'　已用 '+v+'%　剩余 '+(100-v)+'%'
+     readout.textContent=time(t)+'　已用 '+v+'%　剩余 '+Number((100-v).toFixed(2))+'%'
    }
    pick(selected)
    chart.onpointermove=e=>{
@@ -261,20 +306,20 @@
    chart.onkeydown=e=>{
      if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();pick(Math.min(points.length-1,Math.max(0,selected+(e.key==='ArrowLeft'?-1:1))))}
    }
-   el(p,'small','note','服务端额度快照 · 仅显示本机记录到的观测值。其他设备也可能影响账户额度。')
-   attribution(p,periods[period])
+   el(p,'small','note',cur.live?'本期尚未写入 Codex 日志快照，当前曲线来自侧栏实时读数与前端观测历史（涵盖 Chat 与 Codex）。点击「上一期」可查看历史 Codex 窗口。':'服务端额度快照 · 仅显示本机记录到的观测值。其他设备也可能影响账户额度。')
+   attribution(p,cur)
  }
  function chatPage(p,first){
    const v=readIntervals(),a=v.active
    const box=el(p,'article','spot')
-   el(box,'h3','',a?'生图记录 #'+a.id+' · '+clock(a.start)+' 开始':'Chat 生图 · 手动记录单轮')
+   el(box,'h3','',a?'Chat 单轮记录 #'+a.id+' · '+clock(a.start)+' 开始':'Chat 单轮记录（对话 / 生图）')
    el(box,'small','note','发送前开始记录，完成后等侧栏额度更新，再点结束。只比较客户端显示的账户剩余百分比，不读取对话或图片。')
    const actions=el(box,'div','pair')
    function change(mode){
      if(markChat(mode))render()
      else el(box,'small','warn','无法保存，请检查本机存储。')
    }
-   if(typeof limits!=='function')el(box,'small','','本地预览 · 请在客户端记录')
+   if(typeof visibleRemaining!=='function')el(box,'small','','本地预览 · 请在客户端记录')
    else {
      const now=visibleRemaining()
      el(box,'small','note','当前剩余　5 小时 '+(now[0]===null?'未知':now[0]+'%')+'　每周 '+(now[1]===null?'未知':now[1]+'%'))
@@ -282,13 +327,13 @@
        el(box,'small','note','开始时剩余　5 小时 '+(a.before[0]===null?'未知':a.before[0]+'%')+'　每周 '+(a.before[1]===null?'未知':a.before[1]+'%'))
        btn(actions,'结束并比较',()=>change('end'),'primary')
        btn(actions,'取消记录',()=>change('cancel'))
-     }else btn(actions,'开始记录生图',()=>change('start'),'primary')
+     }else btn(actions,'开始记录',()=>change('start'),'primary')
      btn(actions,'刷新读数',render)
    }
-   el(p,'small','note','来源未知 · 同期其他任务、跨期重置、取整和更新延迟都可能影响结果。无法确认单张图的扣额或 Token，记录独立保存，未并入 Codex 汇总。')
+   el(p,'small','note','来源说明 · 同期其他任务、跨期重置、取整和更新延迟都可能影响结果。记录独立保存，不伪造 Token 数，未并入 Codex 汇总。')
    for(const r of v.rows.filter(r=>date(r.end)>=first)){
      const card=el(p,'article','block')
-     el(card,'h3','','Chat 生图 #'+r.id+'　'+date(r.start).slice(5)+' '+clock(r.start)+' – '+clock(r.end))
+     el(card,'h3','','Chat 记录 #'+r.id+'　'+date(r.start).slice(5)+' '+clock(r.start)+' – '+clock(r.end))
      for(const [i,name] of ['5 小时','每周'].entries())el(card,'div','modelrow',name+'　'+chatDelta(r,i))
      if(data.recent.some(x=>!x.review&&x.start&&x.start<=r.end&&x.t>=r.start))el(card,'small','warn','检测到同期 Codex 任务，不能拆分扣额。')
    }
@@ -317,22 +362,97 @@
    el(b,'small','note',taskName(r.task)+' · '+r.model+' · '+date(r.t).slice(5)+' '+(r.start?clock(r.start)+' – ':'')+clock(r.t))
  }
 
- function render(){
-   main.replaceChildren()
-   const now=Date.now()
-   stamp.textContent='服务端额度快照　·　本机汇总于 '+time(data.at)
-   const limits=el(main,'div','limits')
-   for(const [duration,name,color] of [[300,'5 小时','ac'],[10080,'每周','sky']]){
-     const q=data.limits.find(q=>q.minutes===duration)
-     const expired=q?.reset&&q.reset*1000<=now
-     const item=el(limits,'article'),r=el(item,'div','line')
-     el(r,'b','',name+'额度')
-     el(r,'b',color==='ac'?'a':'s',!q||expired?'—':'已用 '+q.used+'%')
-     bar(item,[[expired?0:q?.used||0,color]])
-     el(item,'small','',!q?'暂无本机快照':expired?'已过重置时间，等待新记录':'剩余 '+(100-q.used)+'%'+(q.reset?'　·　'+date(q.reset*1000).slice(5)+' '+time(q.reset*1000)+' 重置':'')+'　·　'+date(q.t).slice(5)+' '+clock(q.t)+' 快照')
+ function matchCodexTurns(from,to){
+   const list=(data?.recent||[]).filter(r=>!r.review&&r.t>=from-60000&&(r.start?r.start<=to+60000:r.t<=to+60000))
+   const tokens=list.reduce((s,r)=>s+(r.a?.[0]||0)+(r.a?.[2]||0),0)
+   return {count:list.length,tokens}
+ }
+ function usageOverview(parent,first){
+   const history=historyRows().filter(r=>!first||date(r[0])>=first)
+   const h=el(parent,'div','line')
+   el(h,'h3','',tab===3?'5 小时额度变化（含 Chat 与 Codex）':'本机观测到的额度变化（含 Chat 与 Codex）')
+   if(!history.length){el(parent,'small','note','暂无前端观测记录。保持侧栏展开时会自动采集账户剩余百分比，可反映非 Codex（如 Chat）造成的消耗。');return}
+   const selected=tab===3?history.filter(r=>r[0]>=Date.now()-18000000):history
+   if(!selected.length){el(parent,'small','note','最近 5 小时没有前端观测读数。');return}
+   const latest=selected.at(-1)[0]
+   el(h,'small','',date(latest).slice(5)+' '+time(latest)+' 更新')
+   const drops=[]
+   for(const i of (tab===3?[1]:[1,2])){
+     const points=selected.filter(r=>r[i]!=null)
+     if(!points.length)continue
+     let delta=0,comparisons=0
+     for(let j=1;j<points.length;j++){
+       const prev=points[j-1],cur=points[j]
+       if(cur[0]-prev[0]>900000||cur[i]>prev[i]||date(prev[0])!==date(cur[0]))continue
+       const drop=+(prev[i]-cur[i]).toFixed(2)
+       if(drop>0){
+         delta+=drop;comparisons++
+         if(i===1)drops.push({from:prev[0],to:cur[0],before:prev[i],after:cur[i],drop})
+       }
+     }
+     const row=el(parent,'div','line')
+     el(row,'b',i===1?'a':'s',(i===1?'5 小时':'每周')+' · 当前剩余 '+points.at(-1)[i]+'%')
+     el(row,'span','',comparisons?'累计观察到下降 '+Number(delta.toFixed(2))+' 个百分点':'等待第二次连续读数')
+     bar(parent,[[points.at(-1)[i],i===1?'ac':'sky']])
    }
+   if(drops.length){
+     const box=el(parent,'div','audit')
+     for(const ev of drops.slice(-8).reverse()){
+       const matched=matchCodexTurns(ev.from,ev.to)
+       const line=el(box,'div','event')
+       el(line,'span','dim',clock(ev.from)+' – '+clock(ev.to))
+       el(line,'b','warn','-'+ev.drop+' pp')
+       if(!matched.count){
+         el(line,'span','','无 Codex 日志（可能为 Chat 或其他端消耗）')
+       }else{
+         const ratio=ev.drop>0&&matched.tokens>0?' · 折合每 1% 约 '+fmt(matched.tokens/ev.drop)+' Token':''
+         el(line,'span','','同期有 Codex 任务 · '+ev.before+'%→'+ev.after+'% · 捕获 '+fmt(matched.tokens)+' Token'+ratio)
+       }
+     }
+   }
+   el(parent,'small','note','双轨对照说明：上方降幅来自侧栏观测的账户真实百分比变化（涵盖 Chat、Codex 与其他设备）；“捕获 Token”仅来自本机 Codex 日志。跨日、超过 15 分钟空档或额度回升时不计降幅，比例波动不代表官方计费公式。')
+ }
+ function syncQuota(){
+   if(!d.open||!quotaGrid||!data)return
+   const now=Date.now()
+   const live=typeof readQuota==='function'?readQuota():[]
+   const rows=live&&live.length&&live.some(q=>q.left!=null)?live:[300,10080].map((duration,i)=>{
+     const q=data.limits.find(x=>x.minutes===duration)
+     const expired=q?.reset&&q.reset*1000<=now
+     return {
+       name:i?'每周':'5 小时',
+       left:!q||expired?null:+(100-q.used).toFixed(2),
+       reset:!q||expired||!q.reset?null:q.reset*1000,
+       source:!q?'暂无本机快照':expired?'已过重置时间，等待新记录':'本机快照',
+       localTime:!(!q||expired||!q.reset),
+       estimated:false,
+       popup:false
+     }
+   })
+   const key=JSON.stringify(rows)+'|'+(historyRows().at(-1)?.[0]||0)+'|'+Math.floor(now/60000)
+   if(key===quotaKey)return
+   quotaKey=key
+   if(liveBlock){liveBlock.replaceChildren();usageOverview(liveBlock,liveFirst)}
+   quotaGrid.replaceChildren()
+   for(const [i,q] of rows.entries()){
+     const color=i?'sky':'ac',item=el(quotaGrid,'article'),r=el(item,'div','line')
+     el(r,'b','',q.name+'额度')
+     el(r,'b',i?'s':'a',q.left==null?'—':'剩余 '+q.left+'%')
+     bar(item,[[q.left??0,color]])
+     el(item,'small','',q.left==null?q.source:q.source+' · 已用 '+Number((100-q.left).toFixed(2))+'%')
+     if(q.reset){
+       const tag=q.popup?'（原生）':q.estimated?'（约）':q.localTime?'（快照）':''
+       el(item,'small','note','下次重置　'+date(q.reset).slice(5)+' '+time(q.reset)+tag)
+     }
+   }
+ }
+ function render(){
+   liveBlock=null;main.replaceChildren()
+   const hasLive=typeof readQuota==='function'
+   stamp.textContent=(hasLive?'剩余额度与侧栏同步':'服务端额度快照')+'　·　'+(data.failed?'本机日志不可用':'本机统计于 '+time(data.at))
+   quotaGrid=el(main,'div','limits');quotaKey='';syncQuota()
    const nav=el(main,'nav'),tabs=el(nav,'div','pair'),ranges=el(nav,'div','pair')
-   for(const [i,label] of ['概览','模型','单轮消耗','5 小时趋势',readIntervals().active?'生图记录中':'Chat 生图'].entries())btn(tabs,label,()=>{tab=i;render()}).setAttribute('aria-pressed',tab===i)
+   for(const [i,label] of ['概览','模型','单轮消耗','5 小时趋势',readIntervals().active?'Chat 记录中':'Chat 生图'].entries())btn(tabs,label,()=>{tab=i;render()}).setAttribute('aria-pressed',tab===i)
    if(tab!==3)for(const [n,label] of [[0,'全部'],[30,'30 天'],[7,'7 天'],[1,'今天']])btn(ranges,label,()=>{range=n;render()}).setAttribute('aria-pressed',range===n)
    const first=range?relative(range-1):''
    const list=data.rows.filter(g=>g.day>=first)
@@ -346,10 +466,15 @@
    }
    const sorted=[...models].sort((a,b)=>b[1].n-a[1].n)
    const total=sum[0]+sum[2]
-   if(tab===4)chatPage(main,first)
-   else if(data.failed)el(main,'small','warn','本机日志不可用，请刷新。')
-   else if(tab===3)trend(main)
-   else if(!list.length)el(main,'p','dim',data.failed?'本机日志不可用，请刷新。':'这段时间没有本机记录。')
+   if(tab===0||tab===3){
+     liveBlock=el(main,'article','spot')
+     liveFirst=tab===3?'':first
+     usageOverview(liveBlock,liveFirst)
+   }
+   if(tab===3)trend(main)
+   else if(tab===4)chatPage(main,first)
+   else if(data.failed)el(main,'small','warn','本机 Codex 日志不可用（请确认 127.0.0.1:48766 服务已启动或完全退出后重启白龙），当前仅展示前端实时额度与观测变化。')
+   else if(!list.length)el(main,'p','dim','这段时间没有本机 Codex 日志记录（非 Codex / Chat 消耗请看上方观测记录或「Chat 生图」页签）。')
    else if(!tab){
      lastTurn(main,first)
      const cards=el(main,'div','cards')
@@ -400,6 +525,7 @@
        if(c){
          const line=(label,value)=>{const head=el(card,'div','line modelrow');el(head,'span','',label);el(head,'b','',value)}
          line('期间账户增量 · 服务端快照',c.n?pp(c.observed):'可比快照不足')
+         if(c.n&&c.observed>0&&total>0)line('双轨对照 · 捕获 Token ÷ 账户增量','约 '+fmt(total/c.observed)+' Token / 1%（仅供参考）')
          line('本轮估算 · 插件',c.estimated?pp(c.estimated):'无法确认')
          if(c.unknown)line('未分配至任务',pp(c.unknown))
          for(const [why,value] of Object.entries(c.reasons||{}))line('　'+why,pp(value))
@@ -411,19 +537,24 @@
 
    }
    const ft=el(main,'footer')
-   if(tab===0&&sum[2])el(ft,'span','','趣味换算 · 按每页 500 Token，输出约有 '+num(Math.round(sum[2]/500))+' 页。')
-   el(ft,'span','','含本机归档与自动审核。服务端未提供逐模型扣减明细，Token 占比与估算额度分别统计。')
-   if(data.quality)el(ft,'span','', '全库统计 · 逐次明细 '+data.quality.detail+' 条，快照补充 '+data.quality.snapshot+' 条，存疑 '+data.quality.uncertain+' 条。缓存和推理已包含在输入与输出中。')
-   if(data.errors)el(ft,'span','warn','部分记录无法读取')
+   if(tab===4){
+     el(ft,'span','','Chat 单轮记录仅保存在客户端本地存储中，独立于本机 Codex 日志统计。')
+   }else{
+     if(tab===0&&sum[2])el(ft,'span','','趣味换算 · 按每页 500 Token，输出约有 '+num(Math.round(sum[2]/500))+' 页。')
+     el(ft,'span','','含本机归档与自动审核。服务端未提供逐模型扣减明细，Token 占比与估算额度分别统计。')
+     if(data.quality)el(ft,'span','', '全库统计 · 逐次明细 '+data.quality.detail+' 条，快照补充 '+data.quality.snapshot+' 条，存疑 '+data.quality.uncertain+' 条。缓存和推理已包含在输入与输出中。')
+     if(data.errors)el(ft,'span','warn','部分 Codex 日志无法读取（'+data.errors+' 处）')
+   }
  }
  async function refresh(){
    if(isDisposed())return
    if(busy)return
+   if(!quotaGrid){quotaGrid=el(main,'div','limits');data={at:Date.now(),recent:[],limits:[],rows:[]}}syncQuota()
    busy=reload.disabled=true;stamp.textContent='正在汇总本机记录…'
-   try{const v=await load();if(isDisposed())return;if(!v||v.failed){if(tab!==4)throw Error();data={at:Date.now(),recent:[],limits:[],rows:[],failed:true}}else data=v;render()}
-   catch{stamp.textContent='未能读取用量，请稍后刷新'}
+   try{const v=await load();if(isDisposed())return;if(!v||v.failed){data={at:Date.now(),recent:[],limits:[],rows:[],failed:true}}else data=v;render()}
+   catch{data={at:Date.now(),recent:[],limits:[],rows:[],failed:true};render()}
    finally{busy=reload.disabled=false}
  }
  d.onclick=e=>{if(e.target===d){const r=d.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close()}}
- return {visible:()=>d.open,open(day=false,focusTab){if(focusTab==='chat'){tab=4;range=0}if(focusTab==='recent'){tab=2;taskKind='main';range=0}d.classList.toggle('day',day);if(!d.open)d.showModal();refresh()},remove(){d.close();host.remove()}}
+ return {syncQuota,visible:()=>d.open,open(day=false,focusTab){if(focusTab==='chat'){tab=4;range=0}if(focusTab==='recent'){tab=2;taskKind='main';range=0}d.classList.toggle('day',day);if(!d.open)d.showModal();refresh()},remove(){d.close();host.remove()}}
 })

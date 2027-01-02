@@ -7,9 +7,19 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Diagnostics;
 using System.Text;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
 using D=System.Collections.Generic.Dictionary<string,object>;
+
+[assembly: AssemblyTitle("DragonStudio")]
+[assembly: AssemblyDescription("WhiteDragon 桌面主题宿主")]
+[assembly: AssemblyProduct("WhiteDragon")]
+[assembly: AssemblyCompany("WhiteDragon Community")]
+[assembly: AssemblyCopyright("Copyright (c) WhiteDragon contributors")]
+[assembly: AssemblyVersion("0.9.3.5")]
+[assembly: AssemblyFileVersion("0.9.3.5")]
+[assembly: AssemblyInformationalVersion("0.9.3-rc5")]
 
 class DragonDesktop {
  [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
@@ -143,6 +153,7 @@ class DragonDesktop {
       var resp=ex.Response as System.Net.HttpWebResponse;
       Log("Media retry "+(attempt+1)+" "+ex.Status+" http="+(resp==null?0:(int)resp.StatusCode)+" offset="+offset);
       if(resp!=null)resp.Close();
+      if(attempt==0 && !IsOwnStudioAlive(studio) && EnsureStudio(studio))return "loading";
       if(attempt>=2)throw;
       Thread.Sleep(250*(attempt+1));
       if(File.ReadAllText(Path.Combine(studio,"active")).Trim()!=choice)return "loading";
@@ -158,20 +169,70 @@ class DragonDesktop {
   });
  }
 
+ static readonly object studioLock = new object();
+ static readonly Stopwatch studioRecoveryClock = new Stopwatch();
+ static bool IsOwnStudioAlive(string studio){
+  try{
+   string sessionPath=Path.Combine(studio,"session");
+   if(!File.Exists(sessionPath))return false;
+   string token=File.ReadAllText(sessionPath).Trim();
+   const string origin="http://127.0.0.1:48766";
+   var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(origin+"/status");
+   req.Proxy=null;req.AllowAutoRedirect=false;req.Method="POST";req.ContentLength=0;
+   req.Headers["Origin"]=origin;req.Headers["X-Studio"]=token;req.Timeout=700;req.ReadWriteTimeout=700;
+   using(var response=(System.Net.HttpWebResponse)req.GetResponse())return (int)response.StatusCode==200;
+  }catch{return false;}
+ }
+ static bool EnsureStudio(string studio){
+  if(IsOwnStudioAlive(studio))return true;
+  lock(studioLock){
+   if(IsOwnStudioAlive(studio))return true;
+   if(studioRecoveryClock.IsRunning && studioRecoveryClock.ElapsedMilliseconds<8000)return false;
+   studioRecoveryClock.Restart();
+   string launcher=Path.Combine(home,"WhiteDragon.exe");
+   try{
+    if(!File.Exists(launcher)||(File.GetAttributes(launcher)&FileAttributes.ReparsePoint)!=0)return false;
+    Log("WallpaperStudio unreachable; attempting auto-recovery");
+    var psi=new ProcessStartInfo(launcher,"wallpapers --background"){WorkingDirectory=home,UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden};
+    using(Process p=Process.Start(psi)){if(p!=null)p.WaitForExit(6000);}
+    bool ok=IsOwnStudioAlive(studio);
+    Log(ok?"WallpaperStudio recovered":"WallpaperStudio recovery failed");
+    return ok;
+   }catch(Exception ex){Log("WallpaperStudio recovery error: "+ex.GetType().Name+" / "+ex.Message);return false;}
+  }
+ }
  static readonly Dictionary<string, Task<string>> usageJobs = new Dictionary<string, Task<string>>();
  // Keep pipe access and serialization on the host thread.
  static string FetchUsage(string studio){
-  try{
+  for(int attempt=0;attempt<2;attempt++){
+   try{
     string token=File.ReadAllText(Path.Combine(studio,"session")).Trim();
-   const string origin="http://127.0.0.1:48766";
-   var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(origin+"/panel/usage");
-   req.Proxy=null;req.AllowAutoRedirect=false;req.Method="POST";req.ContentLength=0;
-   req.Headers["Origin"]=origin;req.Headers["X-Studio"]=token;req.Timeout=15500;req.ReadWriteTimeout=15500;
-   using(var response=req.GetResponse())using(var reader=new StreamReader(response.GetResponseStream())){
-    string data=reader.ReadToEnd();
-    return data.Length<2000000?data:null;
+    const string origin="http://127.0.0.1:48766";
+    var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(origin+"/panel/usage");
+    req.Proxy=null;req.AllowAutoRedirect=false;req.Method="POST";req.ContentLength=0;
+    req.Headers["Origin"]=origin;req.Headers["X-Studio"]=token;req.Timeout=15500;req.ReadWriteTimeout=15500;
+    using(var response=req.GetResponse())using(var reader=new StreamReader(response.GetResponseStream())){
+     string data=reader.ReadToEnd();
+     return data.Length<2000000?data:null;
+    }
+   }catch(Exception e){
+    if(attempt==0 && (e is FileNotFoundException || e is System.Net.WebException) && EnsureStudio(studio))continue;
+    Log("Usage request failed: "+e.GetType().Name+" / "+e.Message);return null;
    }
-  }catch(Exception){return null;}
+  }
+  return null;
+ }
+ static void ShutdownStudio(string studio){
+  try{
+   string sessionPath=Path.Combine(studio,"session");
+   if(!File.Exists(sessionPath))return;
+   string token=File.ReadAllText(sessionPath).Trim();
+   const string origin="http://127.0.0.1:48766";
+   var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(origin+"/shutdown");
+   req.Proxy=null;req.AllowAutoRedirect=false;req.Method="POST";req.ContentLength=0;
+   req.Headers["Origin"]=origin;req.Headers["X-Studio"]=token;req.Timeout=800;req.ReadWriteTimeout=800;
+   using(var response=req.GetResponse()){}
+  }catch(Exception){}
  }
  static bool PollUsage(D page,string studio,string tid){
   Task<string> job;
@@ -202,14 +263,22 @@ class DragonDesktop {
      Scene.Sound(cmd.Substring(7));cmd="list";
     }
     if(cmd.Length>2600||!System.Text.RegularExpressions.Regex.IsMatch(cmd,@"\A(list|scan|apply/([0-9a-f]{24})?|native/[0-9a-f]{24}|view/(cover|contain|fill)/(1[0-4][0-9]|150)|side/([a-zA-Z0-9_.!~*'()-]|%[0-9A-F]{2})*)\z"))throw new InvalidDataException();
-   string token=File.ReadAllText(Path.Combine(studio,"session")).Trim();
-   const string origin="http://127.0.0.1:48766";
-   var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(origin+"/panel/"+cmd);
-   req.Proxy=null;req.AllowAutoRedirect=false;req.Method="POST";req.ContentLength=0;
-   req.Headers["Origin"]=origin;req.Headers["X-Studio"]=token;req.Timeout=5000;req.ReadWriteTimeout=5000;
-   using(var response=req.GetResponse())using(var reader=new StreamReader(response.GetResponseStream())){
-    string data=reader.ReadToEnd();
-    if(data.Length<2000000)payload="JSON.parse("+json.Serialize(data)+")";
+   for(int attempt=0;attempt<2;attempt++){
+    try{
+     string token=File.ReadAllText(Path.Combine(studio,"session")).Trim();
+     const string origin="http://127.0.0.1:48766";
+     var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(origin+"/panel/"+cmd);
+     req.Proxy=null;req.AllowAutoRedirect=false;req.Method="POST";req.ContentLength=0;
+     req.Headers["Origin"]=origin;req.Headers["X-Studio"]=token;req.Timeout=5000;req.ReadWriteTimeout=5000;
+     using(var response=req.GetResponse())using(var reader=new StreamReader(response.GetResponseStream())){
+      string data=reader.ReadToEnd();
+      if(data.Length<2000000)payload="JSON.parse("+json.Serialize(data)+")";
+     }
+     break;
+    }catch(Exception ex){
+     if(attempt==0 && (ex is FileNotFoundException || ex is System.Net.WebException) && EnsureStudio(studio))continue;
+     throw;
+    }
    }
   }catch(Exception e){Log("Panel request failed: "+e.GetType().Name);}
   Run(page,"globalThis.__wdReply?.("+n+","+payload+");'done'");
@@ -575,7 +644,7 @@ static Stopwatch meter=Stopwatch.StartNew();
  static int Main(string[] args){
   try{
    checkOnly=args.Length==1&&(args[0]=="check"||args[0]=="probe");
-   Log("White Dragon 0.9.2-rc5; mode="+(checkOnly?"check":"desktop")+" argc="+args.Length);
+   Log("White Dragon 0.9.3-rc5; mode="+(checkOnly?"check":"desktop")+" argc="+args.Length);
    if(!checkOnly&&args.Length!=1){Log("Invalid argument count");return 2;}
    if(!checkOnly&&args[0]!="desktop"){Log("Unexpected startup parameter");return 2;}
    string exe=Installed();
@@ -667,7 +736,13 @@ static Stopwatch meter=Stopwatch.StartNew();
     }
    }
    Log("Desktop exited.");return 0;
-  }catch(Exception e){Log("Stopped: "+e.GetBaseException().GetType().Name+" / "+e.GetBaseException().Message);return 1;}finally{Scene.Close();}
+  }catch(Exception e){Log("Stopped: "+e.GetBaseException().GetType().Name+" / "+e.GetBaseException().Message);return 1;}finally{
+   Scene.Close();
+   if(!checkOnly){
+    try{string hb=Path.Combine(home,"WallpaperStudio","heartbeat");if(File.Exists(hb))File.Delete(hb);}catch(IOException){}catch(UnauthorizedAccessException){}
+    ShutdownStudio(Path.Combine(home,"WallpaperStudio"));
+   }
+  }
  }
 }
 

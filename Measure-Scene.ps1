@@ -29,7 +29,7 @@ if($SelfTest){
 }
 $exe=(Resolve-Path desktop-test/DragonStudio.exe).Path
 $hostProcess=@(Get-Process DragonStudio|Where-Object Path -eq $exe)
-if($hostProcess.Count -ne 1 -or @($groups.Values|Where-Object {$_ -eq 'DragonStudio'}).Count -ne 1){throw '请先只启动本目录的 0.9.1-rc5。'}
+if($hostProcess.Count -ne 1 -or @($groups.Values|Where-Object {$_ -eq 'DragonStudio'}).Count -ne 1){throw '请先只启动本目录的 0.9.3-rc5。'}
 function Read-Scene {
  $file=Get-Item WallpaperStudio/heartbeat
  if(([datetime]::UtcNow-$file.LastWriteTimeUtc).TotalSeconds -gt 9 -or (Get-Content $file.FullName -Raw) -ne 'scene:playing'){throw '原生场景未播放'}

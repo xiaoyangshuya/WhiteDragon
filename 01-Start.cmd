@@ -1,6 +1,16 @@
 @echo off
-if /i "%~1"=="check" (
-  call "%~dp0desktop-test\Start.cmd" check
-) else (
-  call "%~dp0desktop-test\Start.cmd"
+setlocal
+cd /d "%~dp0" || exit /b 1
+if not exist "WhiteDragon.exe" (
+  echo [WhiteDragon] Missing WhiteDragon.exe. Extract the full release ZIP first.
+  pause
+  exit /b 2
 )
+if /i "%~1"=="check" goto check
+"%~dp0WhiteDragon.exe" launch --console
+set "result=%errorlevel%"
+if not "%result%"=="0" pause
+exit /b %result%
+:check
+"%~dp0WhiteDragon.exe" check
+exit /b %errorlevel%

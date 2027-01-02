@@ -8,7 +8,7 @@ function open(k){
  if(!/^[a-f0-9]{48}$/.test(k))return
  const url=origin+'/#'+k
  const edge=p.join(process.env['ProgramFiles(x86)'],'Microsoft/Edge/Application/msedge.exe')
- const child=fs.existsSync(edge)?cp.spawn(edge,['--app='+url],{detached:true,stdio:'ignore'}):cp.spawn('rundll32.exe',['url.dll,FileProtocolHandler',url],{detached:true,stdio:'ignore'})
+ const child=fs.existsSync(edge)?cp.spawn(edge,['--app='+url],{detached:true,stdio:'ignore'}):cp.spawn('explorer.exe',[url],{detached:true,stdio:'ignore'})
  child.unref()
 }
 let active=read('selected'),lib,media,last=Date.now(),current=''
@@ -88,12 +88,21 @@ function status(){
  const live=fs.existsSync(file)&&Date.now()-fs.statSync(file).mtimeMs<15000
  return {active,view:read('view')||'cover 100',fps:live&&read('heartbeat')==='scene:playing'&&fs.existsSync(path('frames'))&&Date.now()-fs.statSync(path('frames')).mtimeMs<10000?read('frames'):'',side:read('sidebar'),live,report:live?read('heartbeat'):''}
 }
-let worker,running
+let worker,workerStamp='',running
+function usageStamp(){
+ try{return ['usage.cjs','tokens.cjs'].map(n=>fs.statSync(p.join(__dirname,n)).mtimeMs).join(':')}catch{return ''}
+}
 function stats(){
  if(running)return running
+ const stamp=usageStamp()
+ if(worker&&stamp&&stamp!==workerStamp){
+  try{worker.terminate().catch(()=>{})}catch{}
+  worker=null
+ }
  if(!worker){
   worker=new (require('node:worker_threads').Worker)(p.join(__dirname,'usage.cjs'))
   worker.unref()
+  workerStamp=stamp
  }
  const w=worker
  running=new Promise(resolve=>{
@@ -101,7 +110,7 @@ function stats(){
      clearTimeout(timer);w.off('error',fail);w.off('message',finish)
      running=null;resolve(value)
    }
-   function fail(){worker=null;w.terminate();finish({failed:true})}
+   function fail(){worker=null;workerStamp='';w.terminate();finish({failed:true})}
    const timer=setTimeout(fail,14000)
    w.once('error',fail);w.once('message',finish);w.postMessage('read')
  })
@@ -130,6 +139,7 @@ const server=http.createServer((req,res)=>{
   last=Date.now()
   if(u==='/panel/usage')return stats().then(data=>{if(!res.destroyed)json(data)})
   if(u.startsWith('/panel/')){inline=true;u=u.slice(6);if(u==='/folder')return fail()}
+  if(u==='/shutdown'){json({ok:true});setTimeout(()=>process.exit(0),60).unref();return}
   if(u==='/status')return json(status())
   if(u==='/list'||u==='/scan'){
    if(u==='/scan')refresh()
@@ -163,6 +173,16 @@ server.on('error',async e=>{
 server.listen(port,'127.0.0.1',()=>{
  refresh();write('session',key);if(!test)write('startup.log',new Date().toISOString()+' '+(silent?'embedded':'manual'))
  if(!silent&&!test)open(key)
- if(!test)setInterval(()=>{if(Date.now()-last>120000&&!status().live)process.exit(0)},30000)
+ if(!test){
+  let lastTick=Date.now(),deadTicks=0
+  setInterval(()=>{
+   const now=Date.now()
+   // Give the host time to rewrite heartbeat after sleep/wake jumps.
+   if(now-lastTick>90000){lastTick=now;last=now;deadTicks=0;return}
+   lastTick=now
+   if(now-last<=120000||status().live){deadTicks=0;return}
+   if(++deadTicks>=3)process.exit(0)
+  },30000)
+ }
 })
 

@@ -1,2 +1,4 @@
 @echo off
-call "%~dp001-Start.cmd"
+setlocal
+call "%~dp001-Start.cmd" %*
+exit /b %errorlevel%

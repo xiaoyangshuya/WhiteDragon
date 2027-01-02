@@ -258,7 +258,7 @@ let flow=null,fragmentRequest=false
  globalThis.__wdRequest=()=>{observeTurn();return pendingOp||mixOp||(usagePending?'0/usage':'')||(!box.hidden&&!sections[3].hidden?'menu':'')}
  globalThis.__wdReply=(id,data)=>{
    if(id>=1000000){if(id===1000000+mixRevision&&mixOp){mixOp='';clearTimeout(mixExpiry);mixResult(data)}return}
-   if(id===0){if(usagePending){snapshots=data?.limits||[];queueQuota();usagePending(data)}return}
+   if(id===0){if(data?.accountHash)usageHistory.setAccount(data.accountHash);if(usagePending){snapshots=data?.limits||[];queueQuota();usagePending(data)}return}
    if(!pendingOp||id!==opId)return
    if(pendingOp.includes('/engine/'))engineNote.textContent=(data?'已发送指令':'指令失败，请确认引擎已启动')+' · 同时影响桌面壁纸'
    if(pendingOp.endsWith('/list')&&!mixOp)sendMix('read')
@@ -337,6 +337,63 @@ let flow=null,fragmentRequest=false
  const quotaSwitch=node('input',node('label',appearance,'侧栏显示剩余额度'),'','quota')
  quotaSwitch.type='checkbox'
  quotaSwitch.onchange=()=>{prefs.quota=quotaSwitch.checked;commit(false)}
+ // Account-scoped observed percentage history. Never stores prompts, messages or tokens.
+function makeUsageHistory(){
+ const key='wd.quota.observed.v2',valid=v=>Number.isFinite(v)&&v>=0&&v<=100
+ let account='default',memory={},lastCheck=0,signature=''
+ function prune(rows,now){
+  return (Array.isArray(rows)?rows:[]).filter(r=>Array.isArray(r)&&r.length===3&&Number.isFinite(r[0])&&r[0]<=now&&r[0]>now-182*86400000&&r.slice(1).every(v=>v===null||valid(v))).slice(-12000)
+ }
+ function loadAll(now){
+  try{
+   const parsed=JSON.parse(localStorage.getItem(key)||'{}')
+   if(parsed&&parsed.buckets&&typeof parsed.buckets==='object'){
+    for(const [k,v] of Object.entries(parsed.buckets)){
+     const cur=memory[k]||[],next=prune(v,now)
+     if(next.length&&((next.at(-1)?.[0]||0)>=(cur.at(-1)?.[0]||0)))memory[k]=next
+    }
+   }
+  }catch{}
+  for(const k of Object.keys(memory))memory[k]=prune(memory[k],now)
+  return memory
+ }
+ function saveAll(){
+  try{localStorage.setItem(key,JSON.stringify({v:2,buckets:memory}))}catch{}
+ }
+ function setAccount(hash){
+  if(typeof hash!=='string'||!/^[a-f0-9]{12}$/.test(hash)||hash===account)return
+  const now=Date.now(),all=loadAll(now)
+  if(account==='default'&&Array.isArray(all.default)&&all.default.length){
+   const target=all[hash]||[]
+   const existing=new Set(target.map(r=>r[0]))
+   const merged=[...target,...all.default.filter(r=>!existing.has(r[0]))].sort((a,b)=>a[0]-b[0])
+   all[hash]=prune(merged,now)
+   delete all.default
+   saveAll()
+  }
+  account=hash;signature='';lastCheck=0
+ }
+ function read(now=Date.now()){
+  const all=loadAll(now)
+  return all[account]||[]
+ }
+ function record(rows,now=Date.now()){
+  const pair=['5 小时','每周'].map(n=>rows.find(x=>x[0]===n)?.[1]??null)
+  if(!pair.some(valid))return
+  const sig=pair.join(',')
+  if(sig===signature&&now-lastCheck<60000)return
+  signature=sig;lastCheck=now
+  const all=loadAll(now)
+  const data=all[account]||(all[account]=[])
+  const prev=data.at(-1)
+  if(prev&&prev[1]===pair[0]&&prev[2]===pair[1]&&now-prev[0]<300000&&new Date(now).toDateString()===new Date(prev[0]).toDateString())return
+  data.push([now,...pair])
+  all[account]=prune(data,now)
+  saveAll()
+ }
+ return {setAccount,record,read}
+}
+const usageHistory=makeUsageHistory()
  // Manual markers for Chat. Never read prompts, messages or image contents.
 const chatKey='wd.chat.interval.v1'
 function readIntervals(){
@@ -347,7 +404,7 @@ function storeIntervals(v){
  try{localStorage.setItem(chatKey,JSON.stringify(v));if(typeof syncShortcut==='function')syncShortcut();return true}catch{return false}
 }
 function visibleRemaining(){
- const rows=limits()
+ const rows=effectiveLiveRows()
  return [rows.find(r=>r[0]==='5 小时')?.[1]??null,rows.find(r=>r[0]==='每周')?.[1]??null]
 }
 function markChat(mode){
@@ -444,7 +501,7 @@ function chatDelta(r,i){
 
  function showUsage(focusTab){
    dismiss()
-   if(!usageBox)usageBox=createUsage(requestUsage,{readIntervals,markChat,visibleRemaining,chatDelta,isDisposed:()=>disposed})
+   if(!usageBox)usageBox=createUsage(requestUsage,{historyRows:()=>usageHistory.read(),readQuota:combinedQuota,showNative,readIntervals,markChat,visibleRemaining,chatDelta,isDisposed:()=>disposed})
    if(!box.hidden)toggleBox(false,false)
    usageBox.open(!night,focusTab)
  }
@@ -482,56 +539,272 @@ function chatDelta(r,i){
  function syncShortcut(){
    if(!imageShortcut)return
    const recording=!!readIntervals().active
-   imageShortcut.textContent=recording?'● 生图记录中':'Chat 生图'
+   imageShortcut.textContent=recording?'● Chat 记录中':'Chat 记录'
    imageShortcut.style.color=recording?'var(--warn)':'var(--ink)'
  }
  const shortcuts=node('aside',inner)
  shortcuts.style.cssText='display:flex;justify-content:space-between;margin:5px 9px 0;gap:4px'
- for(const [name,k] of [['单轮消耗 ↗','recent'],['Chat 生图','chat']]){
+ for(const [name,k] of [['单轮消耗 ↗','recent'],['Chat 记录','chat']]){
    const b=node('button',shortcuts,name)
    b.style.cssText='flex:1;background:var(--card);color:var(--ink);border:1px solid var(--rim);border-radius:10px;font:600 12px/1.5 "Microsoft YaHei";padding:4px;cursor:pointer'
    b.onclick=()=>showUsage(k);if(k==='chat'){imageShortcut=b;syncShortcut()}
  }
+ const nativeBtn=node('button',shortcuts,'原生额度');nativeBtn.style.cssText=shortcuts.firstElementChild.style.cssText;nativeBtn.onclick=showNative
+ const originalHint=node('button',inner,'悬停高亮处查看原生额度 · 返回');originalHint.hidden=true;originalHint.style.cssText=nativeBtn.style.cssText;originalHint.onclick=restoreCard
+ let hintTimer=0
+ function restoreCard(){clearTimeout(hintTimer);originalHint.hidden=true;card.hidden=false;card.style.display=''}
  const card=node('section',inner)
  card.setAttribute('role','button');card.setAttribute('aria-label','查看额度与用量');card.tabIndex=0
  card.title='打开用量面板'
  card.onclick=showUsage
  card.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();showUsage()}}
  card.setAttribute('aria-label','Codex 剩余额度')
- let lastQuota='',quotaTask,quotaState='waiting'
+ let lastQuota='',quotaTask,quotaState='waiting',lastLiveRows=[],lastLiveAt=0,missingTargetSince=0,missingTargetTimer=0,autoPrefetchAt=0
  const quotaTools=___QUOTA_MODULE___
  const quotaAttrs=['aria-description','aria-label','title','data-tooltip','aria-valuetext']
  let snapshots=[]
- function limits(){
-   const strings=[]
-   for(const item of document.querySelectorAll(':is([data-app-navigation-rail],#app-shell-sidebar,[data-sidebar-navigation-root]) :is([aria-description],[aria-label],[title],[data-tooltip],[aria-valuetext],[role=meter],[role=progressbar])')){
-     if(item.closest('[hidden],[aria-hidden=true],#wd-quota'))continue
-     const values=quotaAttrs.map(a=>item.getAttribute(a)).filter(Boolean)
-     if(item.matches('[role=meter],[role=progressbar]'))values.push(item.textContent)
-     if(values.some(v=>/[%％]/.test(v))&&item.getClientRects().length)strings.push(...values)
+ function nativeNodes(){
+   return [...document.querySelectorAll(':is([data-app-navigation-rail],#app-shell-sidebar,[data-sidebar-navigation-root]) :is([aria-description],[aria-label],[title],[data-tooltip],[aria-valuetext],[role=meter],[role=progressbar])')].filter(item=>!item.closest('[hidden],[aria-hidden=true],#wd-quota')&&item.getClientRects().length)
+ }
+ function nativeValues(item){
+   const values=quotaAttrs.map(a=>item.getAttribute(a)).filter(Boolean)
+   if(item.matches('[role=meter],[role=progressbar]'))values.push(item.textContent)
+   return values
+ }
+ function tieredQuotaStrings(){
+   const primary=[],secondary=[]
+   for(const item of nativeNodes()){
+     const values=nativeValues(item)
+     if(!values.some(v=>/[%％]/.test(v)))continue
+     const dest=item.matches('[role=meter],[role=progressbar]')?primary:secondary
+     dest.push(...values)
+     const labels=values.filter(v=>quotaTools.parse(v).length===1)
+     if(!labels.length||quotaTools.collect(labels).length!==1)continue
+     const refs=(item.getAttribute('aria-describedby')||'').split(/\s+/).filter(Boolean).map(k=>document.getElementById(k)?.textContent)
+     const hints=[...values,...refs,...[...item.querySelectorAll('time,[role=tooltip]')].map(el=>el.textContent)]
+     const parent=item.parentElement
+     if(parent&&parent.childElementCount<=5&&parent.querySelectorAll('[role=meter],[role=progressbar]').length<=1){
+       for(const sib of parent.children)if(sib!==item&&sib.getClientRects().length)hints.push(sib.textContent)
+     }
+     for(const v of new Set(hints)){
+       if(!v||v.length>90||/[%％]|更新于|最后更新|快照|每周|weekly|5\s*(?:小时|h)\s*(?:额度|limit)/i.test(v))continue
+       if(/重置|恢复|resets?\b/i.test(v)||/^\s*(?:今天|明天|今日|明日)?\s*\d{1,2}[:：]\d{2}\s*(?:am|pm)?\s*$/i.test(v))dest.push(labels[0]+' '+v)
+     }
    }
-   return quotaTools.collect(strings)
+   return [primary,secondary]
+ }
+ function limits(){
+   const [primary,secondary]=tieredQuotaStrings()
+   return quotaTools.collectPrioritized(primary,secondary)
+ }
+ function effectiveLiveRows(now=Date.now()){
+   const fresh=limits()
+   if(fresh.length){lastLiveRows=fresh;lastLiveAt=now;return fresh}
+   if(lastLiveRows.length&&now-lastLiveAt<10000)return lastLiveRows
+   return []
+ }
+ function hoverTimes(){
+   const cached=[null,null]
+   let active=null,watch=0
+   const selector='[role=tooltip],[data-radix-popper-content-wrapper],[data-floating-ui-portal],[data-side],[popover],[data-state=open],[class*="tooltip" i],[data-testid*="tooltip" i]'
+   function identify(target){
+     for(let n=target,j=0;n&&n!==document.body&&j<8;n=n.parentElement,j++){
+       if(n.childElementCount>15)break
+       const text=(n.textContent||'').normalize('NFKC').trim()
+       if(text.length>190)break
+       const h=/5\s*(?:小时|hours?\b|h\b)/i.test(text),w=/每周|周限额|weekly/i.test(text)
+       if(h&&w)break
+       if(!h&&!w)continue
+       const m=text.match(/(?:剩余|还剩)\s*(\d{1,3})\s*%|(\d{1,3})\s*%\s*(?:left|remaining)/i)
+       if(m&&/用量上限|额度|限额|limit|usage/i.test(text)&&!n.closest('#wd-quota,[data-message-id],[data-message-author-role]'))return {el:n,i:w?1:0,left:+(m[1]||m[2])}
+     }
+   }
+   function parseTip(text,i,now){
+     const s=text.normalize('NFKC').replace(/\s+/g,'').trim()
+     const m=s.match(/^(?:将在|在)?(?:(\d+)天)?(?:(\d+)小时)?(?:(\d+)分钟?)?后(?:自动)?(?:重置|恢复)[。.]?$/)
+     if(!m)return null
+     const mins=(+m[1]||0)*1440+(+m[2]||0)*60+(+m[3]||0)
+     if(!mins||mins>(i?10080:300))return null
+     return Math.floor(now/60000)*60000+mins*60000
+   }
+   function visibleTips(row){
+     const pool=new Set(document.querySelectorAll(selector))
+     for(const id of (row.el.getAttribute('aria-describedby')||'').split(/\s+/))if(id)pool.add(document.getElementById(id))
+     const box=row.el.getBoundingClientRect()
+     if(document.elementsFromPoint)for(const x of [box.right+22,box.left-22])for(const n of document.elementsFromPoint(x,box.top+box.height/2).slice(0,4))if(n!==document.body&&n!==document.documentElement&&n.childElementCount<5)pool.add(n)
+     const tips=new Set()
+     for(const n of pool){
+       if(!n||!n.getClientRects().length||n.closest('[hidden],[data-state=closed],#wd-quota,[data-message-id]'))continue
+       const s=(n.innerText||'').trim()
+       if(s.length<60&&/后\s*(自动)?(重置|恢复)/.test(s))tips.add(s)
+     }
+     return tips
+   }
+   function end(){clearInterval(watch);active=null}
+   function check(){
+     if(!active)return
+     if(disposed||document.hidden||!active.el.isConnected||!active.el.matches(':hover')||Date.now()-active.start>12000){end();return}
+     const tips=visibleTips(active)
+     for(const s of active.old)if(!tips.has(s))active.old.delete(s)
+     const fresh=[...tips].filter(s=>!active.old.has(s))
+     if(fresh.length!==1)return
+     const {i,left}=active,reset=parseTip(fresh[0],i,Date.now())
+     if(!reset)return
+     cached[i]={reset,left}
+     end()
+   }
+   function enter(e){
+     if(!e.target?.closest||e.target.closest('[data-message-id],[data-message-author-role],#wd-quota'))return
+     if(active?.el.contains(e.target))return
+     end()
+     const row=identify(e.target)
+     if(!row)return
+     active={...row,start:Date.now(),old:visibleTips(row)}
+     watch=setInterval(check,100)
+   }
+   function merge(rows,now){
+     rows.forEach((r,i)=>{
+       const v=cached[i]
+       if(!v)return
+       if(v.reset<=now||(r.left!=null&&r.left>v.left+1)){cached[i]=null;return}
+       if(!r.reset||r.localTime||r.estimated)Object.assign(r,{reset:v.reset,estimated:true,popup:true,localTime:false})
+     })
+     return rows
+   }
+   document.addEventListener('pointerover',enter,true)
+   return {merge,close(){end();document.removeEventListener('pointerover',enter,true)}}
+ }
+ function installReader(){
+   const hoverReader=hoverTimes()
+   let saved=null,frame=0,expiryTimer=0
+   const floating='[role="tooltip"],[role="menu"],[role="dialog"],[data-radix-popper-content-wrapper],[data-radix-menu-content],[data-floating-ui-portal],[popover],[data-side][data-state="open"]'
+   function scan(){
+     frame=0
+     if(disposed||document.hidden)return
+     const now=Date.now(),found=[]
+     for(const el of document.querySelectorAll(floating)){
+       if(!el.getClientRects().length||el.closest('#wd-quota,[hidden],[aria-hidden=true],main [data-message-id]'))continue
+       const text=el.innerText||''
+       if(text.length>2400||!/5\s*[- ]?\s*(小时|h)/i.test(text))continue
+       const row=quotaTools.nativeHour(text,now)
+       if(row)found.push(row)
+       else if(text.length>650)for(const child of el.querySelectorAll('[role=menuitem],li,section,[role=group]')){
+         const part=quotaTools.nativeHour(child.innerText,now)
+         if(part)found.push(part)
+       }
+     }
+     if(!found.length||new Set(found.map(f=>f.reset)).size!==1)return
+     const left=effectiveLiveRows(now).find(r=>r[0]==='5 小时')?.[1]
+     const row=found[0]
+     if(left!=null&&row.left!=null&&Math.abs(left-row.left)>1)return
+     if(saved&&row.estimated&&saved.reset>now&&Math.abs(saved.reset-row.reset)<120000)return
+     saved={...row,left:left??row.left}
+     clearTimeout(expiryTimer)
+     expiryTimer=setTimeout(()=>{saved=null;usageBox?.syncQuota()},row.reset-now+50)
+   }
+   function schedule(){if(!frame&&!disposed&&!document.hidden)frame=requestAnimationFrame(scan)}
+   const observer=new MutationObserver(events=>{
+     if(frame||document.hidden)return
+     for(const e of events){
+       if(e.target.nodeType===1&&e.target.closest(floating)){schedule();return}
+       for(const n of e.addedNodes)if(n.nodeType===1&&(n.matches(floating)||n.querySelector(floating))){schedule();return}
+     }
+   })
+   observer.observe(document.body,{childList:true,subtree:true})
+   document.addEventListener('pointerover',hover,true)
+   function hover(e){if(e.target.closest?.(floating+',#app-shell-sidebar,[data-app-navigation-rail],[data-sidebar-navigation-root]'))schedule()}
+   function read(){
+     const now=Date.now(),tiered=tieredQuotaStrings(),rows=quotaTools.details(tiered,snapshots,now),hour=rows[0]
+     if(hour.left==null&&lastLiveRows.length&&now-lastLiveAt<10000){
+       for(const [i,name] of ['5 小时','每周'].entries()){
+         const hit=lastLiveRows.find(r=>r[0]===name)
+         if(hit&&rows[i].left==null){rows[i].left=hit[1];rows[i].source='客户端'}
+       }
+     }
+     if(saved&&(saved.reset<=now||(hour.left!=null&&saved.left!=null&&hour.left>saved.left+1)))saved=null
+     if(saved&&(!hour.reset||hour.localTime)){
+       hour.reset=saved.reset;hour.localTime=false;hour.estimated=saved.estimated;hour.popup=true
+     }
+     return hoverReader.merge(rows,now)
+   }
+   return {read,close(){hoverReader.close();observer.disconnect();document.removeEventListener('pointerover',hover,true);cancelAnimationFrame(frame);clearTimeout(expiryTimer);saved=null}}
+ }
+ const nativeReset=installReader()
+ function combinedQuota(){return nativeReset.read()}
+ function showNative(){
+   if(disposed)return
+   const item=nativeNodes().find(n=>quotaTools.collectPrioritized(nativeValues(n),[]).length)
+   const target=item?.closest('button,[role=button]')||item
+   if(target){
+     target.scrollIntoView({block:'nearest'})
+     target.focus?.({preventScroll:true})
+     target.animate?.([{outline:'3px solid #8271ff'},{outline:'3px solid transparent'}],{duration:1800,iterations:2})
+   }
+   if(!target||!prefs.quota){
+     window.alert('请展开原生侧栏，将鼠标停在账户的用量图标上查看重置时间。')
+     return
+   }
+   const label=target.getAttribute('aria-label')||''
+   if(target.matches('button,[role=button]')&&/查看额度|查看用量|查看使用限额|view (?:usage|limits)/i.test(label)&&!/(升级|购买|upgrade|buy)/i.test(label)){
+     target.click()
+     return
+   }
+   originalHint.hidden=false
+   card.hidden=true
+   card.style.display='none'
+   clearTimeout(hintTimer)
+   hintTimer=setTimeout(restoreCard,15000)
  }
  function quotaSync(){
    if(document.hidden||disposed)return
+   const now=Date.now()
    quotaRead=performance.now()
    quotaSwitch.checked=prefs.quota
    const target=prefs.quota&&[...document.querySelectorAll('[data-sidebar-navigation-root]:not([data-plugin-contextual-navigation]),#app-shell-sidebar:not(:has([data-sidebar-navigation-root]))')].find(e=>e.clientWidth>=200&&e.clientHeight>=340&&getComputedStyle(e).flexDirection==='column')
-   const liveRows=prefs.quota?limits():[]
-   const rows=liveRows.length||!prefs.quota?liveRows:quotaTools.snapshots(snapshots,Date.now())
+   const rawLive=prefs.quota?limits():[]
+   if(rawLive.length){
+     lastLiveRows=rawLive;lastLiveAt=now
+     usageHistory.record(rawLive,now)
+   }
+   const liveRows=rawLive.length?rawLive:(prefs.quota&&lastLiveRows.length&&now-lastLiveAt<10000?lastLiveRows:[])
+   const rows=liveRows.length||!prefs.quota?liveRows:quotaTools.snapshots(snapshots,now)
+   if(prefs.quota&&!liveRows.length&&!snapshots.length&&now-autoPrefetchAt>60000){
+     autoPrefetchAt=now
+     requestUsage().catch(()=>{})
+   }
    const fallback=rows.length&&!liveRows.length
+   usageBox?.syncQuota()
    const source=fallback?'本机快照 · '+new Date(Math.min(...rows.map(r=>r[2]))).toLocaleTimeString():'客户端剩余额度'
    quotaState=!prefs.quota?'off':!rows.length?'no-data':!target?'collapsed':fallback?'snapshot':rows.length===2?'dual':rows[0][0]==='每周'?'weekly':'hourly'
    const status=!prefs.quota?'已关闭':!rows.length?'未识别实时额度，点击查看用量读取本机快照':fallback?source:!target?'展开会话栏后显示':'跟随客户端更新 · 显示剩余百分比'
    if(quotaNote.textContent!==status)quotaNote.textContent=status
-   if(!target){meter.remove();return}
-   card.style.display='';card.title=rows.length?source:'点击读取本机用量快照'
-   const sig=JSON.stringify(rows)
+   if(!target){
+     if(!prefs.quota){missingTargetSince=0;clearTimeout(missingTargetTimer);meter.remove();return}
+     if(!missingTargetSince){
+       missingTargetSince=now
+       clearTimeout(missingTargetTimer)
+       missingTargetTimer=setTimeout(queueQuota,350)
+       return
+     }
+     if(now-missingTargetSince<600){
+       clearTimeout(missingTargetTimer)
+       missingTargetTimer=setTimeout(queueQuota,350)
+       return
+     }
+     missingTargetSince=0
+     meter.remove()
+     return
+   }
+   missingTargetSince=0
+   clearTimeout(missingTargetTimer)
+   card.style.display=originalHint.hidden?'':'none';card.title=rows.length?source:'点击读取本机用量快照'
+   const resets=rows.length?combinedQuota():[]
+   const countdown=resets.map(q=>{if(!q.reset)return '';const m=Math.ceil((q.reset-now)/60000);if(m<=0)return '';return (q.estimated?'约 ':'')+(m>=1440?Math.floor(m/1440)+' 天 ':'')+Math.floor(m%1440/60)+' 小时 '+m%60+' 分钟后重置'})
+   const sig=JSON.stringify([rows,countdown])
    if(sig!==lastQuota){
      lastQuota=sig;card.replaceChildren()
      if(!rows.length||fallback)node('small',card,rows.length?source:'查看本机额度快照 ↗')
      for(const [label,left] of rows){
-
        const col=node('div',card),week=label==='每周'
        col.toggleAttribute('data-week',week)
        col.toggleAttribute('data-low',left<=15)
@@ -549,10 +822,11 @@ function chatDelta(r,i){
        node('b',col,left+'%')
        const bar=node('em',node('i',col))
        bar.style.width=left+'%'
+       if(!week&&countdown[0]){const hint=node('small',card,countdown[0]);hint.style.cssText='display:block;text-align:right;font-size:11px;color:var(--sub)'}
      }
    }
    meter.toggleAttribute('day',!night)
-   if(meter.parentElement!==target)target.append(meter)
+   if(meter.parentElement!==target||!meter.isConnected){target.append(meter);watchQuota()}
  }
  let quotaRead=-Infinity
  function queueQuota(){
@@ -564,8 +838,17 @@ function chatDelta(r,i){
  const quotaObserver=new MutationObserver(queueQuota)
  function watchQuota(){
    quotaObserver.disconnect()
+   const watched=new Set()
    for(const el of document.querySelectorAll('[data-app-navigation-rail],#app-shell-sidebar,[data-sidebar-navigation-root]')){
-     quotaObserver.observe(el,{subtree:true,attributes:true,attributeFilter:quotaAttrs,childList:true})
+     watched.add(el)
+     if(el.parentElement)watched.add(el.parentElement)
+   }
+   for(const el of watched){
+     if(el.matches?.('[data-app-navigation-rail],#app-shell-sidebar,[data-sidebar-navigation-root]')){
+       quotaObserver.observe(el,{subtree:true,attributes:true,attributeFilter:[...quotaAttrs,'aria-describedby'],childList:true,characterData:true})
+     }else{
+       quotaObserver.observe(el,{childList:true})
+     }
    }
  }
 
@@ -897,7 +1180,7 @@ let sideKey='',sideSource=''
      e.preventDefault();e.stopPropagation();if(!e.repeat)toggleBox(box.hidden)
    }
  }
- function removePanel(){clearTimeout(mixTimer);clearTimeout(mixExpiry);stopSummary();usagePending?.(null);usageBox?.remove();clearTimeout(expiry);delete globalThis.__wdRequest;delete globalThis.__wdReply;disposePet();clearTimeout(bubbleTimer);quotaObserver.disconnect();clearTimeout(quotaTask);meter.remove();document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',keys,true);clearStill();dock.remove();custom.remove()}
+ function removePanel(){nativeReset.close();clearTimeout(hintTimer);clearTimeout(missingTargetTimer);clearTimeout(mixTimer);clearTimeout(mixExpiry);stopSummary();usagePending?.(null);usageBox?.remove();clearTimeout(expiry);delete globalThis.__wdRequest;delete globalThis.__wdReply;disposePet();clearTimeout(bubbleTimer);quotaObserver.disconnect();clearTimeout(quotaTask);meter.remove();document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',keys,true);clearStill();dock.remove();custom.remove()}
  document.addEventListener('pointerdown',outside,true);document.addEventListener('keydown',keys,true)
 
  let stamp='',observer,timer,current

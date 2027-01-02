@@ -1,3 +1,4 @@
 @echo off
-call "%~dp0desktop-test\Restore.cmd" %1
+setlocal
+call "%~dp0desktop-test\Restore.cmd" %*
 exit /b %errorlevel%

@@ -1,5 +1,5 @@
 'use strict'
-const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),{parentPort}=require('node:worker_threads')
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto'),{parentPort}=require('node:worker_threads')
 const {vector,reconcile}=require('./tokens.cjs')
 const files=new Map()
 function scanFile(file){
@@ -26,8 +26,9 @@ function scanFile(file){
     break
    }
    // A large tool result or compaction is unrelated to token accounting.
-   const kind=skip&&tail.toString('utf8',0,200).match(/"type"\s*:\s*"([^"]+)"/)?.[1]
-   const irrelevant=kind==='compacted'||kind==='response_item'
+   const skipHead=skip?tail.toString('utf8',0,300):''
+   const kind=skip&&skipHead.match(/"type"\s*:\s*"([^"]+)"/)?.[1]
+   const irrelevant=kind==='compacted'||kind==='response_item'||(kind==='event_msg'&&!/"payload"\s*:\s*\{\s*"type"\s*:\s*"(?:token_count|task_started|task_complete|turn_aborted)"/.test(skipHead))
    const line=skip?null:tail.length?Buffer.concat([tail,part]):part
    tail=Buffer.alloc(0);skip=false;start=i+1;f.offset=pos+start
    if(!line){if(!irrelevant)f.bad=(f.bad||0)+1;continue}
@@ -242,7 +243,8 @@ function collect(home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex')){
  const labels={}
  for(const w of windows)for(const row of w.changes)if(row.task&&!labels[row.task])labels[row.task]=true
  for(const r of recent.values())if(r.task&&labels[r.task])labels[r.task]={thread:r.thread,round:r.round}
- return {quality,labels,cost:[...summary.values()],hours:[...hours.values()],windows,latest,rows:[...groups.values()],limits:[...limits.values()],recent:entriesShown,at:Date.now(),errors}
+ const accountHash=account?crypto.createHash('sha256').update(String(account)).digest('hex').slice(0,12):null
+ return {accountHash,quality,labels,cost:[...summary.values()],hours:[...hours.values()],windows,latest,rows:[...groups.values()],limits:[...limits.values()],recent:entriesShown,at:Date.now(),errors}
 }
 if(parentPort)parentPort.on('message',()=>{try{parentPort.postMessage(collect())}catch{parentPort.postMessage({failed:true})}})
 module.exports={collect,attribute}
